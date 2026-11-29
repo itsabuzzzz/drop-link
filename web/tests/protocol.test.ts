@@ -9,6 +9,7 @@ import {
   buildDropLinkQrUrl,
   computeBlobSha256,
   detectMixedContentRestriction,
+  inspectDropLinkUrl,
   isPrivateLanIpv4,
   parseDropLinkUrl,
   parseHostPort,
@@ -905,6 +906,113 @@ describe('Zero-byte upload integrity and 120-char extension preservation', () =>
     expect(clamped.length).toBeLessThanOrEqual(120);
     expect(clamped.endsWith('.gz')).toBe(true);
     expect(getFileKindAndExtension(clamped).kind).toBe('archive');
+  });
+
+  it('completes 0-byte upload init and finish cleanly with empty SHA-256', async () => {
+    const emptyBlob = new Blob([]);
+    const emptySha = await computeBlobSha256(emptyBlob);
+    let finishCalled = false;
+    const client = new DropLinkWebClient(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth')) {
+        return new Response(JSON.stringify({ token: 't-zero', peerId: 'p-zero', expiresAtMs: 9999 }), {
+          status: 200
+        });
+      }
+      if (url.endsWith('/api/v1/upload/init')) {
+        return new Response(JSON.stringify({ protocolVersion: '1.0', ok: true, fileCount: 1, maxChunkBytes: 262144 }), {
+          status: 200
+        });
+      }
+      if (url.endsWith('/api/v1/upload/chunk/0')) {
+        throw new Error('Zero-byte upload should not send chunk requests');
+      }
+      if (url.endsWith('/api/v1/upload/finish/0')) {
+        finishCalled = true;
+        return new Response(JSON.stringify({ ok: true, verified: true, sha256: emptySha }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    client.setConnection('192.168.1.90:53318');
+    await client.authenticate('135790', 'Web', 'Browser', 'sid-zero');
+    await client.initUpload([{ name: 'empty.txt', sizeBytes: 0, mimeType: 'text/plain', sha256: emptySha }]);
+    const done = await client.uploadFileChunked(
+      0,
+      emptyBlob,
+      { name: 'empty.txt', sizeBytes: 0, mimeType: 'text/plain', sha256: emptySha },
+      0,
+      0,
+      Date.now(),
+      () => undefined
+    );
+    expect(finishCalled).toBe(true);
+    expect(done.verified).toBe(true);
+    expect(done.sha256).toBe(emptySha);
+  });
+});
+
+describe('QR session expiration, capabilities, invalid ports, and auth rate limits', () => {
+  it('encodes and parses exp and caps parameters and rejects expired QR URLs explicitly', () => {
+    const now = 1_700_000_000_000;
+    const futureExp = now + 600_000;
+    const qrUrl = buildDropLinkQrUrl({
+      host: '192.168.1.44',
+      port: 53318,
+      code: '739104',
+      sessionId: 'sess99',
+      mode: 'receive',
+      expiresAtMs: futureExp,
+      capabilities: ['dl', 'ul', 'range', 'sha256']
+    });
+    expect(qrUrl).toContain(`&exp=${futureExp}`);
+    expect(qrUrl).toContain('&caps=dl%2Cul%2Crange%2Csha256');
+
+    const parsed = parseDropLinkUrl(qrUrl!, now);
+    expect(parsed).toEqual({
+      host: '192.168.1.44',
+      port: 53318,
+      baseUrl: 'http://192.168.1.44:53318',
+      code: '739104',
+      sessionId: 'sess99',
+      mode: 'receive',
+      expiresAtMs: futureExp,
+      capabilities: ['dl', 'ul', 'range', 'sha256']
+    });
+
+    const expiredAt = futureExp + 1000;
+    expect(parseDropLinkUrl(qrUrl!, expiredAt)).toBeNull();
+    const inspectedExpired = inspectDropLinkUrl(qrUrl!, expiredAt);
+    expect(inspectedExpired.target).toBeNull();
+    expect(inspectedExpired.expired).toBe(true);
+    expect(inspectedExpired.error).toMatch(/expired/i);
+
+    const manualExpired = parseManualEndpointInput(qrUrl!, expiredAt);
+    expect(manualExpired.hostPort).toBeNull();
+    expect(manualExpired.rejectedReason).toMatch(/expired/i);
+  });
+
+  it('rejects out-of-range ports and unsupported protocol versions', () => {
+    expect(parseHostPort('192.168.1.10:0')).toBeNull();
+    expect(parseHostPort('192.168.1.10:70000')).toBeNull();
+    expect(parseDropLinkUrl('http://192.168.1.10:53318/?v=9&code=123456')).toBeNull();
+  });
+
+  it('forwards sessionId on authenticate and propagates HTTP 429 rate-limit messages', async () => {
+    let seenSid: string | undefined;
+    const client = new DropLinkWebClient(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { sessionId?: string };
+      seenSid = body.sessionId;
+      return new Response(JSON.stringify({ error: 'Too many invalid code attempts. Try again in 58s.' }), {
+        status: 429
+      });
+    });
+
+    client.setConnection('192.168.1.88:53318');
+    await expect(client.authenticate('000000', 'Chrome', 'Mac Browser', 'sid-abc')).rejects.toThrow(
+      /Too many invalid code attempts/
+    );
+    expect(seenSid).toBe('sid-abc');
   });
 });
 

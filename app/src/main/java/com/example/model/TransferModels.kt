@@ -116,6 +116,9 @@ data class QrConnectionPayload(
     val host: String,
     val port: Int,
     val code: String,
+    val sessionId: String = "",
     val mode: String = "send",
+    val expiresAtMs: Long? = null,
+    val capabilities: List<String> = emptyList(),
     val rawUrl: String = ""
 )

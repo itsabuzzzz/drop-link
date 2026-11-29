@@ -1,5 +1,5 @@
 import { deduplicateBatchFileNames } from './permissions';
-import { ParsedConnectionTarget, parseDropLinkUrl, parseHostPort } from './protocol';
+import { ParsedConnectionTarget, inspectDropLinkUrl, parseHostPort } from './protocol';
 
 export type SendStep = 'files' | 'pair' | 'waiting' | 'uploading' | 'completed';
 export type FileKind = 'image' | 'video' | 'audio' | 'pdf' | 'archive' | 'code' | 'doc' | 'file';
@@ -136,7 +136,10 @@ export function nextSendStepAfterQueueChange<T extends FileLikeInput>(
   return currentStep;
 }
 
-export function parseManualEndpointInput(rawInput: string): {
+export function parseManualEndpointInput(
+  rawInput: string,
+  nowMs: number = Date.now()
+): {
   hostPort: string;
   target: ParsedConnectionTarget;
   rejectedReason?: string;
@@ -156,18 +159,17 @@ export function parseManualEndpointInput(rawInput: string): {
 
   if (/^https?:\/\//i.test(trimmed) || trimmed.includes('?') || trimmed.includes('/')) {
     const normalizedUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-    const parsedUrl = parseDropLinkUrl(normalizedUrl);
-    if (!parsedUrl) {
+    const inspection = inspectDropLinkUrl(normalizedUrl, nowMs);
+    if (!inspection.target) {
       return {
         hostPort: null,
         target: null,
-        rejectedReason:
-          'Only private local Wi-Fi URLs (192.168.x.x, 10.x.x.x, 172.16-31.x.x, 127.0.0.1) are permitted. Public remote addresses are rejected.'
+        rejectedReason: inspection.error
       };
     }
     return {
-      hostPort: `${parsedUrl.host}:${parsedUrl.port}`,
-      target: parsedUrl
+      hostPort: `${inspection.target.host}:${inspection.target.port}`,
+      target: inspection.target
     };
   }
 

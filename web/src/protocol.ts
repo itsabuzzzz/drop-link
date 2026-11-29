@@ -11,6 +11,9 @@ export interface SenderInfo {
   mode: string;
   active: boolean;
   remainingSec: number;
+  sessionId?: string;
+  expiresAtMs?: number;
+  capabilities?: string[];
 }
 
 export interface AuthResponse {
@@ -36,6 +39,9 @@ export interface SessionPollResponse {
   deviceName: string;
   mode?: 'send' | 'receive' | string;
   remainingSec?: number;
+  sessionId?: string;
+  expiresAtMs?: number;
+  capabilities?: string[];
   files: RemoteFileMeta[];
 }
 
@@ -46,7 +52,21 @@ export interface ParsedConnectionTarget {
   code?: string;
   sessionId?: string;
   mode?: 'send' | 'receive';
+  expiresAtMs?: number;
+  capabilities?: string[];
 }
+
+export type DropLinkUrlInspection =
+  | {
+      target: ParsedConnectionTarget;
+      expired: false;
+      error?: undefined;
+    }
+  | {
+      target: null;
+      expired: boolean;
+      error: string;
+    };
 
 export interface UploadFileMetadata {
   name: string;
@@ -135,20 +155,64 @@ export function parseHostPort(rawInput: string): { host: string; port: number; b
   };
 }
 
-export function parseDropLinkUrl(rawUrl: string): ParsedConnectionTarget | null {
+export function inspectDropLinkUrl(
+  rawUrl: string,
+  nowMs: number = Date.now()
+): DropLinkUrlInspection {
   const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
+  if (!trimmed) {
+    return { target: null, expired: false, error: 'Empty QR URL.' };
+  }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (!isPrivateLanIpv4(parsed.hostname)) return null;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { target: null, expired: false, error: 'Unsupported URL scheme.' };
+    }
+    if (!isPrivateLanIpv4(parsed.hostname)) {
+      return {
+        target: null,
+        expired: false,
+        error:
+          'Only private local Wi-Fi URLs (192.168.x.x, 10.x.x.x, 172.16-31.x.x, 127.0.0.1) are permitted. Public remote addresses are rejected.'
+      };
+    }
     const port = parsed.port ? Number(parsed.port) : DEFAULT_PORT;
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { target: null, expired: false, error: 'Port must be between 1 and 65535.' };
+    }
+    const versionRaw = parsed.searchParams.get('v')?.trim();
+    if (versionRaw && versionRaw !== '1' && versionRaw !== '1.0') {
+      return { target: null, expired: false, error: `Unsupported DropLink protocol version: ${versionRaw}.` };
+    }
+    const expRaw = parsed.searchParams.get('exp')?.trim();
+    let expiresAtMs: number | undefined;
+    if (expRaw) {
+      if (!/^\d+$/.test(expRaw)) {
+        return { target: null, expired: false, error: 'Invalid session expiration timestamp in QR URL.' };
+      }
+      expiresAtMs = Number(expRaw);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+        return {
+          target: null,
+          expired: true,
+          error: 'This DropLink QR session has expired. Ask the other device for a fresh QR code.'
+        };
+      }
+    }
+
     const codeRaw = parsed.searchParams.get('code')?.trim() ?? '';
-    const sidRaw = parsed.searchParams.get('sid')?.trim() ?? undefined;
+    const sidRaw = parsed.searchParams.get('sid')?.trim() || undefined;
     const modeRaw = parsed.searchParams.get('mode')?.trim();
+    const capsRaw = parsed.searchParams.get('caps')?.trim();
+    const capabilities = capsRaw
+      ? capsRaw
+          .split(',')
+          .map((c) => c.trim())
+          .filter(Boolean)
+      : undefined;
     const code = /^\d{6}$/.test(codeRaw) ? codeRaw : undefined;
-    return {
+
+    const target: ParsedConnectionTarget = {
       host: parsed.hostname,
       port,
       baseUrl: `http://${parsed.hostname}:${port}`,
@@ -156,9 +220,23 @@ export function parseDropLinkUrl(rawUrl: string): ParsedConnectionTarget | null 
       sessionId: sidRaw,
       mode: modeRaw === 'receive' ? 'receive' : modeRaw === 'send' ? 'send' : undefined
     };
+    if (expiresAtMs !== undefined) {
+      target.expiresAtMs = expiresAtMs;
+    }
+    if (capabilities && capabilities.length > 0) {
+      target.capabilities = capabilities;
+    }
+    return { target, expired: false };
   } catch {
-    return null;
+    return { target: null, expired: false, error: 'QR code is not a valid local Wi-Fi DropLink session.' };
   }
+}
+
+export function parseDropLinkUrl(
+  rawUrl: string,
+  nowMs: number = Date.now()
+): ParsedConnectionTarget | null {
+  return inspectDropLinkUrl(rawUrl, nowMs).target;
 }
 
 export function buildDropLinkQrUrl(opts: {
@@ -167,6 +245,8 @@ export function buildDropLinkQrUrl(opts: {
   code: string;
   sessionId?: string;
   mode?: 'send' | 'receive';
+  expiresAtMs?: number;
+  capabilities?: string[];
 }): string | null {
   const host = opts.host.trim();
   if (!isPrivateLanIpv4(host)) return null;
@@ -177,7 +257,13 @@ export function buildDropLinkQrUrl(opts: {
   const sid = opts.sessionId?.trim().slice(0, 12) ?? '';
   const modePart = opts.mode === 'receive' ? '&mode=receive' : '';
   const sidPart = sid ? `&sid=${encodeURIComponent(sid)}` : '';
-  return `http://${host}:${port}/?v=1${modePart}${sidPart}&code=${code}`;
+  const expPart =
+    typeof opts.expiresAtMs === 'number' && Number.isFinite(opts.expiresAtMs) && opts.expiresAtMs > 0
+      ? `&exp=${Math.floor(opts.expiresAtMs)}`
+      : '';
+  const caps = opts.capabilities?.map((c) => c.trim()).filter(Boolean) ?? [];
+  const capsPart = caps.length > 0 ? `&caps=${encodeURIComponent(caps.join(','))}` : '';
+  return `http://${host}:${port}/?v=1${modePart}${sidPart}&code=${code}${expPart}${capsPart}`;
 }
 
 export function detectMixedContentRestriction(
@@ -293,11 +379,21 @@ export class DropLinkWebClient {
       platform: data.platform ?? 'Android',
       mode: data.mode ?? 'send',
       active: data.active,
-      remainingSec: Number(data.remainingSec ?? 0)
+      remainingSec: Number(data.remainingSec ?? 0),
+      sessionId: typeof data.sessionId === 'string' ? data.sessionId : undefined,
+      expiresAtMs: typeof data.expiresAtMs === 'number' ? data.expiresAtMs : undefined,
+      capabilities: Array.isArray(data.capabilities)
+        ? data.capabilities.map((c) => String(c))
+        : undefined
     };
   }
 
-  async authenticate(code: string, peerName: string, peerPlatform: string): Promise<AuthResponse> {
+  async authenticate(
+    code: string,
+    peerName: string,
+    peerPlatform: string,
+    sessionId?: string
+  ): Promise<AuthResponse> {
     if (!/^\d{6}$/.test(code.trim())) {
       throw new Error('Please enter a valid 6-digit pairing code.');
     }
@@ -309,7 +405,8 @@ export class DropLinkWebClient {
         protocolVersion: PROTOCOL_VERSION,
         code: code.trim(),
         peerName: peerName.trim().slice(0, 48) || detectBrowserPlatform(),
-        peerPlatform
+        peerPlatform,
+        ...(sessionId ? { sessionId: sessionId.trim() } : {})
       })
     });
     const body = (await res.json().catch(() => ({}))) as { error?: string } & Partial<AuthResponse>;
@@ -347,6 +444,11 @@ export class DropLinkWebClient {
       deviceName: body.deviceName ?? 'DropLink Sender',
       mode: typeof body.mode === 'string' ? body.mode : undefined,
       remainingSec: typeof body.remainingSec === 'number' ? body.remainingSec : undefined,
+      sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+      expiresAtMs: typeof body.expiresAtMs === 'number' ? body.expiresAtMs : undefined,
+      capabilities: Array.isArray(body.capabilities)
+        ? body.capabilities.map((c) => String(c))
+        : undefined,
       files: Array.isArray(body.files)
         ? body.files.map((f, idx) => ({
             index: typeof f.index === 'number' ? f.index : idx,

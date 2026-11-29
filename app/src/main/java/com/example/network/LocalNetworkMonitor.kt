@@ -2,6 +2,7 @@ package com.example.network
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -24,6 +25,7 @@ class LocalNetworkMonitor(context: Context) {
         override fun onAvailable(network: Network) = refresh()
         override fun onLost(network: Network) = refresh()
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refresh()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = refresh()
     }
 
     fun startMonitoring() {
@@ -46,7 +48,7 @@ class LocalNetworkMonitor(context: Context) {
 
     private fun readCurrentStatus(): LocalNetworkStatus {
         val activeWifi = hasActiveWifiTransport()
-        val lanIp = findLocalLanIpv4Address()
+        val lanIp = findWifiLinkPropertyIpv4() ?: findLocalLanIpv4Address()
 
         return when {
             lanIp != null && activeWifi -> LocalNetworkStatus(
@@ -84,34 +86,81 @@ class LocalNetworkMonitor(context: Context) {
         }.getOrDefault(false)
     }
 
+    private fun findWifiLinkPropertyIpv4(): String? {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val networks = connectivityManager.allNetworks
+            for (net in networks) {
+                val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val props = connectivityManager.getLinkProperties(net) ?: continue
+                val iface = props.interfaceName.orEmpty().lowercase()
+                if (isExcludedInterfaceName(iface)) continue
+                for (linkAddr in props.linkAddresses) {
+                    val addr = linkAddr.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (isBroadcastableLanIpv4(ip)) return@runCatching ip
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     companion object {
+        fun isExcludedInterfaceName(interfaceName: String): Boolean {
+            val name = interfaceName.trim().lowercase()
+            return name.startsWith("rmnet") ||
+                name.startsWith("ccmni") ||
+                name.startsWith("tun") ||
+                name.startsWith("ppp") ||
+                name.startsWith("wg") ||
+                name.startsWith("tap") ||
+                name.startsWith("v4-") ||
+                name.startsWith("dummy") ||
+                name == "lo"
+        }
+
+        fun resolvePreferredLanIp(interfaceIpPairs: List<Pair<String, String>>): String? {
+            val candidates = mutableListOf<Pair<Int, String>>()
+            for ((ifaceRaw, ipRaw) in interfaceIpPairs) {
+                val name = ifaceRaw.trim().lowercase()
+                val ip = ipRaw.trim()
+                if (isExcludedInterfaceName(name)) continue
+                if (!isBroadcastableLanIpv4(ip)) continue
+                val priority = when {
+                    name.startsWith("wlan") -> 0
+                    name.startsWith("ap") || name.startsWith("swlan") -> 1
+                    name.startsWith("eth") -> 2
+                    else -> 3
+                }
+                candidates.add(priority to ip)
+            }
+            return candidates.minByOrNull { it.first }?.second
+        }
+
         fun findLocalLanIpv4Address(): String? {
             return runCatching {
                 val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                val candidates = mutableListOf<Pair<Int, String>>()
+                val pairs = mutableListOf<Pair<String, String>>()
                 for (iface in interfaces) {
                     if (!iface.isUp || iface.isLoopback) continue
-                    val name = iface.name.lowercase()
-                    if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("tun")) {
-                        continue
-                    }
-                    val priority = when {
-                        name.startsWith("wlan") -> 0
-                        name.startsWith("ap") || name.startsWith("swlan") -> 1
-                        name.startsWith("eth") -> 2
-                        else -> 3
-                    }
                     for (addr in iface.inetAddresses.toList()) {
                         if (addr is Inet4Address && !addr.isLoopbackAddress) {
                             val ip = addr.hostAddress ?: continue
-                            if (isPrivateLanIpv4(ip)) {
-                                candidates.add(priority to ip)
-                            }
+                            pairs.add(iface.name to ip)
                         }
                     }
                 }
-                candidates.minByOrNull { it.first }?.second
+                resolvePreferredLanIp(pairs)
             }.getOrNull()
+        }
+
+        fun isBroadcastableLanIpv4(host: String): Boolean {
+            val clean = host.trim().lowercase()
+            if (clean == "localhost" || clean.startsWith("127.")) return false
+            return isPrivateLanIpv4(clean)
         }
 
         fun isPrivateLanIpv4(host: String): Boolean {

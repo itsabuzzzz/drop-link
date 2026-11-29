@@ -45,23 +45,35 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class SendUiState(
     val selectedFiles: List<TransferFileItem> = emptyList(),
     val isHashingFiles: Boolean = false,
+    val sessionId: String = "",
     val secretCode: String = "",
+    val hostIp: String = "",
+    val listenPort: Int = 0,
+    val expiresAtMs: Long = 0L,
     val localShareUrl: String = "",
     val qrBitmap: Bitmap? = null,
     val remainingExpirySec: Long = 0L,
     val pendingPeers: List<PendingPeerRequest> = emptyList(),
     val approvedPeerName: String? = null,
+    val connectedPeerPlatform: String? = null,
+    val connectedPeerIp: String? = null,
     val progress: TransferProgressState = TransferProgressState()
 )
 
 data class ReceiveHostUiState(
     val active: Boolean = false,
+    val sessionId: String = "",
     val secretCode: String = "",
+    val hostIp: String = "",
+    val listenPort: Int = 0,
+    val expiresAtMs: Long = 0L,
     val localUrl: String = "",
     val qrBitmap: Bitmap? = null,
     val remainingExpirySec: Long = 0L,
     val pendingPeers: List<PendingPeerRequest> = emptyList(),
-    val approvedPeerName: String? = null
+    val approvedPeerName: String? = null,
+    val connectedPeerPlatform: String? = null,
+    val connectedPeerIp: String? = null
 )
 
 data class ReceiveUiState(
@@ -199,6 +211,132 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
                 cancelActiveReceiveTransfer()
             }
         }
+        viewModelScope.launch {
+            networkStatus.collect { net ->
+                handleNetworkStatusChanged(net)
+            }
+        }
+    }
+
+    private fun handleNetworkStatusChanged(net: LocalNetworkStatus) {
+        val send = _sendState.value
+        val sendPhase = send.progress.phase
+        if (send.secretCode.isNotEmpty() &&
+            (sendPhase == SessionPhase.WAITING_FOR_RECEIVER ||
+                sendPhase == SessionPhase.APPROVAL_PENDING ||
+                sendPhase == SessionPhase.TRANSFERRING ||
+                sendPhase == SessionPhase.PAUSED)
+        ) {
+            if (!net.isWifiConnected || net.localIpAddress == null) {
+                expiryTimerJob?.cancel()
+                transferServer.markCancelled()
+                transferServer.stop()
+                nsdDiscovery.unregisterService()
+                securityManager.clearSession()
+                TransferForegroundService.stop(appContext)
+                _sendState.update {
+                    it.copy(
+                        sessionId = "",
+                        secretCode = "",
+                        hostIp = "",
+                        listenPort = 0,
+                        expiresAtMs = 0L,
+                        localShareUrl = "",
+                        qrBitmap = null,
+                        remainingExpirySec = 0L,
+                        pendingPeers = emptyList(),
+                        progress = TransferProgressState(
+                            phase = SessionPhase.FAILED,
+                            errorMessage = "Wi-Fi disconnected. Direct LAN connection unavailable."
+                        )
+                    )
+                }
+            } else if (sendPhase == SessionPhase.WAITING_FOR_RECEIVER &&
+                send.hostIp.isNotEmpty() &&
+                net.localIpAddress != send.hostIp &&
+                LocalNetworkMonitor.isBroadcastableLanIpv4(net.localIpAddress)
+            ) {
+                val newIp = net.localIpAddress
+                val currentSettings = settings.value
+                val newPort = runCatching {
+                    transferServer.start(
+                        bindIp = newIp,
+                        deviceName = currentSettings.deviceName,
+                        files = send.selectedFiles,
+                        chunkSizeKb = currentSettings.chunkSizeKb
+                    )
+                }.getOrDefault(0)
+                if (newPort > 0) {
+                    nsdDiscovery.registerService(currentSettings.deviceName, newPort, send.sessionId, "send")
+                    val shareUrl = QrCodeHelper.buildSessionUrl(
+                        host = newIp,
+                        port = newPort,
+                        code = send.secretCode,
+                        sessionId = send.sessionId,
+                        expiresAtMs = securityManager.expiresAtMs
+                    )
+                    val qr = QrCodeHelper.generateQrBitmap(shareUrl)
+                    _sendState.update {
+                        it.copy(
+                            hostIp = newIp,
+                            listenPort = newPort,
+                            localShareUrl = shareUrl,
+                            qrBitmap = qr,
+                            progress = it.progress.copy(
+                                statusMessage = "Network changed — waiting on $newIp:$newPort"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val rxHost = _receiveState.value.receiveHost
+        val rxPhase = _receiveState.value.progress.phase
+        if (rxHost.active) {
+            if (!net.isWifiConnected || net.localIpAddress == null) {
+                stopReceiveHostSession()
+                _receiveState.update {
+                    it.copy(errorMessage = "Wi-Fi disconnected. Direct LAN connection unavailable.")
+                }
+            } else if (rxPhase != SessionPhase.TRANSFERRING &&
+                rxHost.hostIp.isNotEmpty() &&
+                net.localIpAddress != rxHost.hostIp &&
+                LocalNetworkMonitor.isBroadcastableLanIpv4(net.localIpAddress)
+            ) {
+                val newIp = net.localIpAddress
+                val currentSettings = settings.value
+                val newPort = runCatching {
+                    receiveHostServer.startReceiveHost(
+                        bindIp = newIp,
+                        deviceName = currentSettings.deviceName,
+                        chunkSizeKb = currentSettings.chunkSizeKb
+                    )
+                }.getOrDefault(0)
+                if (newPort > 0) {
+                    nsdDiscovery.registerService(currentSettings.deviceName, newPort, rxHost.sessionId, "receive")
+                    val url = QrCodeHelper.buildSessionUrl(
+                        host = newIp,
+                        port = newPort,
+                        code = rxHost.secretCode,
+                        sessionId = rxHost.sessionId,
+                        mode = "receive",
+                        expiresAtMs = receiveSecurityManager.expiresAtMs
+                    )
+                    val qr = QrCodeHelper.generateQrBitmap(url)
+                    _receiveState.update { st ->
+                        st.copy(
+                            receiveHost = st.receiveHost.copy(
+                                hostIp = newIp,
+                                listenPort = newPort,
+                                localUrl = url,
+                                qrBitmap = qr
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun refreshNetwork() {
@@ -229,13 +367,19 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun clearSelectedFiles() {
+        _sendState.update { st ->
+            st.copy(selectedFiles = emptyList())
+        }
+    }
+
     fun createSendSession() {
         val files = _sendState.value.selectedFiles
         if (files.isEmpty()) return
         networkMonitor.refresh()
         val net = networkStatus.value
         val ip = net.localIpAddress
-        if (!net.isWifiConnected || ip == null || !LocalNetworkMonitor.isPrivateLanIpv4(ip)) {
+        if (!net.isWifiConnected || ip == null || !LocalNetworkMonitor.isBroadcastableLanIpv4(ip)) {
             _sendState.update {
                 it.copy(
                     progress = TransferProgressState(
@@ -245,6 +389,11 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             return
+        }
+
+        // Stop active receive host if running so preferred port 53318 is available
+        if (_receiveState.value.receiveHost.active) {
+            stopReceiveHostSession()
         }
 
         val (sessionId, code) = securityManager.createNewSession()
@@ -257,18 +406,31 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         )
         nsdDiscovery.registerService(currentSettings.deviceName, port, sessionId, "send")
 
-        val shareUrl = QrCodeHelper.buildSessionUrl(ip, port, code, sessionId)
+        val expiresAtMs = securityManager.expiresAtMs
+        val shareUrl = QrCodeHelper.buildSessionUrl(
+            host = ip,
+            port = port,
+            code = code,
+            sessionId = sessionId,
+            expiresAtMs = expiresAtMs
+        )
         val qrBitmap = QrCodeHelper.generateQrBitmap(shareUrl)
         val totalBytes = files.sumOf { it.sizeBytes }
 
         _sendState.update {
             it.copy(
+                sessionId = sessionId,
                 secretCode = code,
+                hostIp = ip,
+                listenPort = port,
+                expiresAtMs = expiresAtMs,
                 localShareUrl = shareUrl,
                 qrBitmap = qrBitmap,
                 remainingExpirySec = securityManager.remainingExpirySeconds(),
                 pendingPeers = emptyList(),
                 approvedPeerName = null,
+                connectedPeerPlatform = null,
+                connectedPeerIp = null,
                 progress = TransferProgressState(
                     phase = SessionPhase.WAITING_FOR_RECEIVER,
                     totalFiles = files.size,
@@ -286,9 +448,11 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
             st.copy(
                 pendingPeers = st.pendingPeers.filterNot { it.peerId == peerId },
                 approvedPeerName = approved.peerName,
+                connectedPeerPlatform = approved.peerPlatform,
+                connectedPeerIp = approved.remoteIp,
                 progress = st.progress.copy(
                     phase = SessionPhase.APPROVAL_PENDING,
-                    statusMessage = "Approved ${approved.peerName}. Waiting for receiver acceptance..."
+                    statusMessage = "Connected to ${approved.peerName}. Waiting for receiver acceptance..."
                 )
             )
         }
@@ -334,11 +498,18 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         TransferForegroundService.stop(appContext)
         _sendState.update {
             it.copy(
+                sessionId = "",
                 secretCode = "",
+                hostIp = "",
+                listenPort = 0,
+                expiresAtMs = 0L,
                 localShareUrl = "",
                 qrBitmap = null,
                 remainingExpirySec = 0L,
                 pendingPeers = emptyList(),
+                approvedPeerName = null,
+                connectedPeerPlatform = null,
+                connectedPeerIp = null,
                 progress = TransferProgressState(
                     phase = SessionPhase.CANCELLED,
                     statusMessage = "Transfer cancelled"
@@ -466,7 +637,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         val parsed = QrCodeHelper.parseQrPayload(rawPayload)
         if (parsed == null) {
             _receiveState.update {
-                it.copy(errorMessage = "QR code is not a valid local Wi-Fi DropLink session.")
+                it.copy(errorMessage = "QR code is expired or not a valid local Wi-Fi DropLink session.")
             }
             return
         }
@@ -484,8 +655,6 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun connectToSender() {
         val state = _receiveState.value
-        val host = state.hostInput.trim()
-        val port = state.portInput.toIntOrNull() ?: 53318
         val code = state.codeInput.trim()
 
         if (!networkStatus.value.isWifiConnected) {
@@ -494,18 +663,47 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
-        if (host.isEmpty()) {
-            _receiveState.update { it.copy(errorMessage = "Select a nearby device, scan QR, or enter sender IP.") }
+        if (code.length != 6) {
+            _receiveState.update { it.copy(errorMessage = "Enter the 6-digit transfer code.") }
             return
         }
+
+        var host = state.hostInput.trim()
+        var port = state.portInput.toIntOrNull()?.takeIf { it in 1..65535 } ?: 53318
+
+        if (host.isEmpty()) {
+            val sendPeers = discoveredDevices.value.filter { it.mode == "send" }
+            when {
+                sendPeers.size == 1 -> {
+                    val dev = sendPeers.first()
+                    host = dev.host
+                    port = dev.port
+                    _receiveState.update { it.copy(hostInput = host, portInput = port.toString()) }
+                }
+                sendPeers.size > 1 -> {
+                    _receiveState.update {
+                        it.copy(
+                            errorMessage = "Multiple DropLink senders found on Wi-Fi (${sendPeers.size}). Tap one in Nearby on Wi-Fi or scan its QR code."
+                        )
+                    }
+                    return
+                }
+                else -> {
+                    _receiveState.update {
+                        it.copy(
+                            errorMessage = "No nearby DropLink sender auto-discovered for this code. Scan the sender's QR code or enter their Local IP.",
+                            isClientIsolationHint = true
+                        )
+                    }
+                    return
+                }
+            }
+        }
+
         if (!LocalNetworkMonitor.isPrivateLanIpv4(host)) {
             _receiveState.update {
                 it.copy(errorMessage = "Non-local address blocked. DropLink only transfers on the same local Wi-Fi network.")
             }
-            return
-        }
-        if (code.length != 6) {
-            _receiveState.update { it.copy(errorMessage = "Enter the 6-digit transfer code.") }
             return
         }
 
@@ -775,7 +973,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         networkMonitor.refresh()
         val net = networkStatus.value
         val ip = net.localIpAddress
-        if (!net.isWifiConnected || ip == null || !LocalNetworkMonitor.isPrivateLanIpv4(ip)) {
+        if (!net.isWifiConnected || ip == null || !LocalNetworkMonitor.isBroadcastableLanIpv4(ip)) {
             _receiveState.update {
                 it.copy(errorMessage = "Connect to Wi-Fi or local hotspot before hosting a receive session.")
             }
@@ -793,14 +991,26 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
             chunkSizeKb = currentSettings.chunkSizeKb
         )
         nsdDiscovery.registerService(currentSettings.deviceName, port, sid, "receive")
-        val url = QrCodeHelper.buildSessionUrl(ip, port, code, sid, mode = "receive")
+        val expiresAtMs = receiveSecurityManager.expiresAtMs
+        val url = QrCodeHelper.buildSessionUrl(
+            host = ip,
+            port = port,
+            code = code,
+            sessionId = sid,
+            mode = "receive",
+            expiresAtMs = expiresAtMs
+        )
         val qr = QrCodeHelper.generateQrBitmap(url)
         _receiveState.update {
             it.copy(
                 errorMessage = null,
                 receiveHost = ReceiveHostUiState(
                     active = true,
+                    sessionId = sid,
                     secretCode = code,
+                    hostIp = ip,
+                    listenPort = port,
+                    expiresAtMs = expiresAtMs,
                     localUrl = url,
                     qrBitmap = qr,
                     remainingExpirySec = receiveSecurityManager.remainingExpirySeconds()
@@ -829,11 +1039,13 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
             st.copy(
                 receiveHost = st.receiveHost.copy(
                     pendingPeers = st.receiveHost.pendingPeers.filterNot { it.peerId == peerId },
-                    approvedPeerName = approved.peerName
+                    approvedPeerName = approved.peerName,
+                    connectedPeerPlatform = approved.peerPlatform,
+                    connectedPeerIp = approved.remoteIp
                 ),
                 progress = st.progress.copy(
                     phase = SessionPhase.APPROVAL_PENDING,
-                    statusMessage = "Approved ${approved.peerName}. Waiting for file upload..."
+                    statusMessage = "Connected to ${approved.peerName}. Waiting for file upload..."
                 )
             )
         }

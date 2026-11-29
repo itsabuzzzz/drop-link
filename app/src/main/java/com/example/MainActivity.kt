@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
                                 hapticEnabled = settings.hapticFeedbackEnabled,
                                 onAddFiles = vm::addSelectedFiles,
                                 onRemoveFile = vm::removeSelectedFile,
+                                onClearFiles = vm::clearSelectedFiles,
                                 onCreateTransfer = vm::createSendSession,
                                 onApprovePeer = vm::approvePeer,
                                 onDenyPeer = vm::denyPeer,

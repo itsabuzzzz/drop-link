@@ -86,6 +86,7 @@ fun SendScreen(
     hapticEnabled: Boolean,
     onAddFiles: (List<Uri>) -> Unit,
     onRemoveFile: (String) -> Unit,
+    onClearFiles: () -> Unit,
     onCreateTransfer: () -> Unit,
     onApprovePeer: (String) -> Unit,
     onDenyPeer: (String) -> Unit,
@@ -309,16 +310,24 @@ fun SendScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Selected (${uiState.selectedFiles.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = glass.textPrimary
-                            )
-                            Text(
-                                text = LocalFileHelper.formatBytes(totalSize),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = glass.accent
-                            )
+                            Column {
+                                Text(
+                                    text = "Selected (${uiState.selectedFiles.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = glass.textPrimary
+                                )
+                                Text(
+                                    text = LocalFileHelper.formatBytes(totalSize),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = glass.accent
+                                )
+                            }
+                            TextButton(
+                                onClick = onClearFiles,
+                                modifier = Modifier.testTag("clear_files_button")
+                            ) {
+                                Text("Clear All", color = glass.error)
+                            }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -402,6 +411,12 @@ fun SendScreen(
                 }
 
                 if (phase == SessionPhase.WAITING_FOR_RECEIVER || phase == SessionPhase.APPROVAL_PENDING) {
+                    val totalQueuedBytes = uiState.selectedFiles.sumOf { it.sizeBytes }
+                    val statusBadgeText = when {
+                        uiState.pendingPeers.isNotEmpty() -> "Receiver Paired · Approval Needed"
+                        uiState.approvedPeerName != null -> "Connected to ${uiState.approvedPeerName}"
+                        else -> "Waiting for connection"
+                    }
                     LiquidGlassCard(elevated = true, modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -413,7 +428,7 @@ fun SendScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Scan or Enter Code",
+                                    text = "Transfer Session Ready",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = glass.textPrimary
                                 )
@@ -439,6 +454,56 @@ fun SendScreen(
                                 }
                             }
 
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (uiState.approvedPeerName != null) glass.successSoft else glass.accentSoft)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = statusBadgeText,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (uiState.approvedPeerName != null) glass.success else glass.accent,
+                                    modifier = Modifier.testTag("session_status_label")
+                                )
+                                Text(
+                                    text = "${uiState.selectedFiles.size} file(s) · ${LocalFileHelper.formatBytes(totalQueuedBytes)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = glass.textSecondary
+                                )
+                            }
+
+                            if (uiState.approvedPeerName != null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(glass.glassSurface)
+                                        .border(1.dp, glass.glassBorderBottom, RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Connected Device: ${uiState.approvedPeerName}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = glass.textPrimary
+                                        )
+                                        Text(
+                                            text = listOfNotNull(uiState.connectedPeerPlatform, uiState.connectedPeerIp).joinToString(" · "),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = glass.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+
                             Spacer(modifier = Modifier.height(14.dp))
 
                             uiState.qrBitmap?.let { bmp ->
@@ -449,6 +514,7 @@ fun SendScreen(
                                         .background(Color.White)
                                         .border(1.dp, glass.glassBorderBottom, RoundedCornerShape(24.dp))
                                         .padding(12.dp)
+                                        .testTag("send_qr_image")
                                 ) {
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
@@ -462,6 +528,33 @@ fun SendScreen(
                             SixDigitCodeDisplay(code = uiState.secretCode)
                             Spacer(modifier = Modifier.height(12.dp))
 
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(glass.glassSurface)
+                                    .border(1.dp, glass.glassBorderBottom, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Local IP", style = MaterialTheme.typography.labelMedium, color = glass.textSecondary)
+                                    Text(
+                                        text = uiState.hostIp.ifEmpty { networkStatus.localIpAddress.orEmpty() },
+                                        style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = glass.textPrimary)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("Port", style = MaterialTheme.typography.labelMedium, color = glass.textSecondary)
+                                    Text(
+                                        text = if (uiState.listenPort > 0) uiState.listenPort.toString() else "53318",
+                                        style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = glass.textPrimary)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = uiState.localShareUrl,
                                 style = TextStyle(
@@ -508,6 +601,30 @@ fun SendScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Copy Link")
                                 }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    val details = buildString {
+                                        appendLine("DropLink Local Wi-Fi Transfer")
+                                        appendLine("Code: ${uiState.secretCode}")
+                                        appendLine("Local IP: ${uiState.hostIp}")
+                                        appendLine("Port: ${uiState.listenPort}")
+                                        append("Link: ${uiState.localShareUrl}")
+                                    }
+                                    copyToClipboard(context, "DropLink Connection Details", details)
+                                    Toast.makeText(context, "Connection details copied", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("copy_details_button"),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Connection Details")
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))

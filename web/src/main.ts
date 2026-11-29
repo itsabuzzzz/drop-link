@@ -28,6 +28,7 @@ import {
   detectMixedContentRestriction,
   formatBytes,
   formatDuration,
+  inspectDropLinkUrl,
   parseDropLinkUrl,
   parseHostPort
 } from './protocol';
@@ -85,6 +86,8 @@ interface AppState {
   hostAddress: string;
   portInput: string;
   codeInput: string;
+  sessionId: string;
+  editingReceiverHost: boolean;
   errorMsg: string;
   infoMsg: string;
   toastMsg: string;
@@ -199,6 +202,8 @@ const state: AppState = {
   hostAddress: initialHostPort.host,
   portInput: initialHostPort.port,
   codeInput: '',
+  sessionId: '',
+  editingReceiverHost: false,
   errorMsg: '',
   infoMsg: '',
   toastMsg: '',
@@ -283,6 +288,7 @@ function clearPeerSessionState(): void {
   client.clearSession();
   state.connectedPeer = null;
   state.sessionExpiresAtMs = null;
+  state.sessionId = '';
   state.localNetState = 'idle';
   state.localNetMessage = 'Browser companion ready · Same Wi-Fi only';
 }
@@ -948,15 +954,21 @@ async function startQrFor(target: 'receive' | 'send'): Promise<void> {
     videoEl,
     (raw) => {
       state.scannerActive = false;
-      const parsed = parseDropLinkUrl(raw);
-      if (!parsed) {
-        state.errorMsg = 'QR code is not a valid local Wi-Fi DropLink session.';
+      const inspection = inspectDropLinkUrl(raw);
+      if (!inspection.target) {
+        state.errorMsg = inspection.error;
         render();
         return;
       }
+      const parsed = inspection.target;
       state.hostAddress = parsed.host;
       state.portInput = String(parsed.port);
+      state.editingReceiverHost = false;
+      if (parsed.sessionId) state.sessionId = parsed.sessionId;
       if (parsed.code) state.codeInput = parsed.code;
+      if (parsed.expiresAtMs && parsed.expiresAtMs > Date.now()) {
+        setSessionRemainingSeconds(Math.ceil((parsed.expiresAtMs - Date.now()) / 1000));
+      }
       const resolvedTarget =
         parsed.mode === 'receive' ? 'send' : parsed.mode === 'send' ? 'receive' : target;
       state.screen = resolvedTarget;
@@ -996,24 +1008,35 @@ async function handleSendConnectAndUpload(): Promise<void> {
 
   const parsedEndpoint = parseManualEndpointInput(getCombinedEndpointInput());
   if (!parsedEndpoint.target || !parsedEndpoint.hostPort) {
-    state.errorMsg = parsedEndpoint.rejectedReason ?? 'Invalid local Wi-Fi endpoint.';
+    state.editingReceiverHost = true;
+    state.errorMsg =
+      parsedEndpoint.rejectedReason ??
+      'Scan the receiver QR code or enter the receiver’s local Wi-Fi IP.';
     render();
     return;
   }
   state.hostAddress = parsedEndpoint.target.host;
   state.portInput = String(parsedEndpoint.target.port);
+  state.editingReceiverHost = false;
+  if (parsedEndpoint.target.sessionId) {
+    state.sessionId = parsedEndpoint.target.sessionId;
+  }
   if (parsedEndpoint.target.code && !state.codeInput.trim()) {
     state.codeInput = parsedEndpoint.target.code;
   }
 
   const code = state.codeInput.trim();
   if (!/^\d{6}$/.test(code)) {
-    state.errorMsg = 'Enter the 6-digit transfer code.';
+    state.errorMsg = 'Enter the 6-digit pairing code shown on the receiver device.';
     render();
     return;
   }
 
   localStorage.setItem(LAST_HOST_STORAGE_KEY, parsedEndpoint.hostPort);
+
+  state.localNetState = 'checking';
+  state.localNetMessage = 'Connecting to local Wi-Fi receiver…';
+  render();
 
   const probe = await probeLocalNetworkConnection(parsedEndpoint.hostPort, window.location.protocol);
   state.localNetState = probe.state;
@@ -1044,10 +1067,16 @@ async function handleSendConnectAndUpload(): Promise<void> {
     }
     state.connectedPeer = info;
     state.senderName = info.deviceName;
+    if (info.sessionId) state.sessionId = info.sessionId;
     state.localNetState = 'connected';
     setSessionRemainingSeconds(info.remainingSec);
 
-    await client.authenticate(code, state.peerName, detectBrowserPlatform());
+    await client.authenticate(
+      code,
+      state.peerName,
+      detectBrowserPlatform(),
+      state.sessionId || undefined
+    );
     state.sendStep = 'waiting';
     render();
     scheduleSendApprovalPoll();
@@ -1482,11 +1511,20 @@ function renderSendScreen(): HTMLElement {
     const pairCard = el(
       'section',
       { className: 'glass-card elevated col-gap-12' },
-      el('h2', { className: 'card-title' }, 'Connect to Receiver'),
+      el(
+        'div',
+        { className: 'row-between' },
+        el('h2', { className: 'card-title' }, 'Pair with Receiver'),
+        el(
+          'span',
+          { className: 'status-chip' },
+          parsedManual.target ? `LAN ${parsedManual.target.host}` : 'Local Wi-Fi'
+        )
+      ),
       el(
         'p',
         { className: 'body-medium' },
-        'Open DropLink on the receiving Android phone → tap Receive Files → Show Receive Code & QR, then scan or enter it below.'
+        'Web browsers connect as a peer over Wi-Fi. Open DropLink on the receiving Android phone → Receive Files → Show Receive Code & QR, then scan or enter the 6-digit code below.'
       ),
       el(
         'button',
@@ -1495,7 +1533,7 @@ function renderSendScreen(): HTMLElement {
           onClick: () => void startQrFor('send')
         },
         createUiIcon('qr', 20),
-        state.scannerActive && state.scannerTarget === 'send' ? 'Stop Camera' : 'Scan QR Code'
+        state.scannerActive && state.scannerTarget === 'send' ? 'Stop Camera' : 'Scan Receiver QR Code'
       )
     );
 
@@ -1523,57 +1561,113 @@ function renderSendScreen(): HTMLElement {
           el(
             'p',
             { className: 'label-medium' },
-            'Camera blocked: allow Camera in browser site settings, or enter the 6-digit code and local IP below.'
+            'Camera blocked: allow Camera in browser site settings, or enter the 6-digit pairing code below.'
           )
         )
       );
     }
 
-    const hostInputEl = el('input', {
-      className: 'm3-input',
-      type: 'text',
-      placeholder: '192.168.1.x or QR URL',
-      value: state.hostAddress,
-      'aria-label': 'Receiver Local IP'
-    }) as HTMLInputElement;
-    hostInputEl.addEventListener('input', () => {
-      const val = hostInputEl.value;
-      const parsed = parseDropLinkUrl(val.trim());
-      if (parsed) {
-        state.hostAddress = parsed.host;
-        state.portInput = String(parsed.port);
-        if (parsed.code) state.codeInput = parsed.code;
-        render();
-        return;
-      }
-      state.hostAddress = val;
-    });
-
-    const portInputEl = el('input', {
-      className: 'm3-input',
-      type: 'tel',
-      inputmode: 'numeric',
-      maxlength: '5',
-      value: state.portInput,
-      'aria-label': 'Port'
-    }) as HTMLInputElement;
-    portInputEl.addEventListener('input', () => {
-      const digits = portInputEl.value.replace(/\D/g, '').slice(0, 5);
-      portInputEl.value = digits;
-      state.portInput = digits;
-    });
-
     pairCard.append(
-      el('div', { style: 'height:2px;' }),
-      el('div', { className: 'label-large' }, 'Enter 6-Digit Code'),
-      renderSixDigitCodeInput('sendCodeInput'),
-      el(
-        'div',
-        { className: 'm3-field-grid' },
-        el('div', { className: 'm3-field' }, el('label', { className: 'm3-field-label' }, 'Receiver Local IP'), hostInputEl),
-        el('div', { className: 'm3-field' }, el('label', { className: 'm3-field-label' }, 'Port'), portInputEl)
-      )
+      el('div', { className: 'label-large', style: 'margin-top:2px;' }, 'Or Enter 6-Digit Pairing Code'),
+      renderSixDigitCodeInput('sendCodeInput')
     );
+
+    const savedHost = localStorage.getItem(LAST_HOST_STORAGE_KEY);
+    if (parsedManual.target && !state.editingReceiverHost) {
+      pairCard.append(
+        el(
+          'div',
+          { className: 'selected-row', style: 'justify-content:space-between;' },
+          el(
+            'div',
+            { className: 'row-center', style: 'min-width:0;flex:1;' },
+            el('span', { style: 'color:var(--accent);display:grid;place-items:center;' }, createUiIcon('devices', 20)),
+            el(
+              'div',
+              { className: 'file-row-text' },
+              el('div', { className: 'file-row-name' }, state.connectedPeer?.deviceName || 'Detected LAN Receiver'),
+              el('div', { className: 'file-row-meta mono' }, `${parsedManual.target.host}:${parsedManual.target.port}`)
+            )
+          ),
+          el(
+            'button',
+            {
+              className: 'text-btn',
+              onClick: () => {
+                state.editingReceiverHost = true;
+                render();
+              }
+            },
+            'Change'
+          )
+        )
+      );
+    } else {
+      const hostInputEl = el('input', {
+        className: 'm3-input',
+        type: 'text',
+        placeholder: 'Receiver IP (e.g. 192.168.1.24) or QR URL',
+        value: state.hostAddress,
+        'aria-label': 'Receiver IP or QR URL'
+      }) as HTMLInputElement;
+      hostInputEl.addEventListener('input', () => {
+        const val = hostInputEl.value;
+        const parsed = parseDropLinkUrl(val.trim());
+        if (parsed) {
+          state.hostAddress = parsed.host;
+          state.portInput = String(parsed.port);
+          state.editingReceiverHost = false;
+          if (parsed.sessionId) state.sessionId = parsed.sessionId;
+          if (parsed.code) state.codeInput = parsed.code;
+          render();
+          return;
+        }
+        state.hostAddress = val;
+      });
+
+      const portInputEl = el('input', {
+        className: 'm3-input',
+        type: 'tel',
+        inputmode: 'numeric',
+        maxlength: '5',
+        value: state.portInput,
+        'aria-label': 'Port'
+      }) as HTMLInputElement;
+      portInputEl.addEventListener('input', () => {
+        const digits = portInputEl.value.replace(/\D/g, '').slice(0, 5);
+        portInputEl.value = digits;
+        state.portInput = digits;
+      });
+
+      pairCard.append(
+        el(
+          'div',
+          { className: 'm3-field-grid' },
+          el('div', { className: 'm3-field' }, el('label', { className: 'm3-field-label' }, 'Receiver IP or QR Link'), hostInputEl),
+          el('div', { className: 'm3-field' }, el('label', { className: 'm3-field-label' }, 'Port'), portInputEl)
+        )
+      );
+
+      if (savedHost && (!parsedManual.target || `${parsedManual.target.host}:${parsedManual.target.port}` !== savedHost)) {
+        const parsedSaved = splitStoredHostPort(savedHost);
+        pairCard.append(
+          el(
+            'button',
+            {
+              className: 'm3-btn m3-btn-outlined sm',
+              onClick: () => {
+                state.hostAddress = parsedSaved.host;
+                state.portInput = parsedSaved.port;
+                state.editingReceiverHost = false;
+                render();
+              }
+            },
+            createUiIcon('devices', 16),
+            `Use Recent Receiver (${parsedSaved.host}:${parsedSaved.port})`
+          )
+        );
+      }
+    }
 
     if (parsedManual.target) {
       const mixed = renderMixedContentCard(parsedManual.target.baseUrl, 'receive');
@@ -1582,25 +1676,12 @@ function renderSendScreen(): HTMLElement {
 
     pairCard.append(
       el(
-        'div',
-        { className: 'btn-pair' },
-        el(
-          'button',
-          {
-            className: 'm3-btn m3-btn-outlined',
-            onClick: () => void runConnectionCheck('receive')
-          },
-          createUiIcon('wifi', 18),
-          'Verify Wi-Fi'
-        ),
-        el(
-          'button',
-          {
-            className: 'm3-btn m3-btn-filled',
-            onClick: () => void handleSendConnectAndUpload()
-          },
-          `Send ${summary.fileCount} File${summary.fileCount === 1 ? '' : 's'}`
-        )
+        'button',
+        {
+          className: 'm3-btn m3-btn-filled lg full',
+          onClick: () => void handleSendConnectAndUpload()
+        },
+        `Connect & Send ${summary.fileCount} File${summary.fileCount === 1 ? '' : 's'}`
       )
     );
 
@@ -1622,6 +1703,9 @@ function renderSendScreen(): HTMLElement {
     );
   } else if (state.sendStep === 'waiting') {
     const rem = getRemainingSessionSec();
+    const peerSubtitle = state.connectedPeer
+      ? `${state.connectedPeer.deviceName} (${state.connectedPeer.platform}) · ${state.hostAddress}:${state.portInput}`
+      : `${state.senderName} · ${state.hostAddress}:${state.portInput}`;
     shell.append(
       el(
         'section',
@@ -1637,10 +1721,11 @@ function renderSendScreen(): HTMLElement {
               'div',
               undefined,
               el('h2', { className: 'card-title' }, 'Waiting for Receiver Approval'),
+              el('p', { className: 'label-medium mono', style: 'margin-top:2px;' }, peerSubtitle),
               el(
                 'p',
-                { className: 'body-medium' },
-                `Connected to ${state.senderName}. Ask "${state.senderName}" to tap Approve for "${state.peerName}".`
+                { className: 'body-medium', style: 'margin-top:4px;' },
+                `Ask "${state.senderName}" to tap Approve for "${state.peerName}" (${summary.fileCount} file${summary.fileCount === 1 ? '' : 's'} · ${formatBytes(summary.totalBytes)}).`
               )
             )
           ),
@@ -1805,10 +1890,16 @@ async function handleReceiveConnect(): Promise<void> {
     }
     state.connectedPeer = info;
     state.senderName = info.deviceName;
+    if (info.sessionId) state.sessionId = info.sessionId;
     state.localNetState = 'connected';
     setSessionRemainingSeconds(info.remainingSec);
 
-    await client.authenticate(code, state.peerName, detectBrowserPlatform());
+    await client.authenticate(
+      code,
+      state.peerName,
+      detectBrowserPlatform(),
+      state.sessionId || parsedEndpoint.target.sessionId
+    );
     state.receiveStep = 'waiting';
     render();
     scheduleReceiveSessionPoll();
@@ -3007,9 +3098,23 @@ function hydrateFromLocation(): void {
   const code = params.get('code')?.trim() ?? '';
   const host = params.get('host')?.trim() ?? '';
   const mode = params.get('mode')?.trim() ?? '';
+  const sid = params.get('sid')?.trim() ?? '';
+  const expRaw = params.get('exp')?.trim() ?? '';
 
   if (window.history?.replaceState && window.location.search) {
     window.history.replaceState({}, document.title, `${window.location.pathname}${window.location.hash}`);
+  }
+
+  if (expRaw && /^\d+$/.test(expRaw) && Number(expRaw) <= Date.now()) {
+    state.errorMsg = 'This DropLink QR session has expired. Ask the other device for a fresh QR code.';
+    return;
+  }
+  if (expRaw && /^\d+$/.test(expRaw)) {
+    const remSec = Math.ceil((Number(expRaw) - Date.now()) / 1000);
+    if (remSec > 0) setSessionRemainingSeconds(remSec);
+  }
+  if (sid) {
+    state.sessionId = sid;
   }
 
   if (/^\d{6}$/.test(code)) {
@@ -3020,12 +3125,14 @@ function hydrateFromLocation(): void {
     const parsed = parseHostPort(host)!;
     state.hostAddress = parsed.host;
     state.portInput = String(parsed.port);
+    state.editingReceiverHost = false;
     state.screen = mode === 'receive' ? 'send' : 'receive';
   }
   if (!state.hostAddress && parseHostPort(window.location.host)) {
     const parsed = parseHostPort(window.location.host)!;
     state.hostAddress = parsed.host;
     state.portInput = String(parsed.port);
+    state.editingReceiverHost = false;
   }
 }
 

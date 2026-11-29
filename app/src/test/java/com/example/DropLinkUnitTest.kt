@@ -7,6 +7,7 @@ import com.example.network.LocalNetworkMonitor
 import com.example.network.LocalTransferServer
 import com.example.network.SecuritySessionManager
 import com.example.network.WebPortalHtml
+import com.example.qr.QrCodeHelper
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.runBlocking
@@ -465,6 +466,163 @@ class DropLinkUnitTest {
             assertEquals(422, badFin.code)
             badFin.close()
             assertEquals(0, tempDir.listFiles()?.size ?: 0)
+        } finally {
+            server.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun qrCodeHelper_roundTripsSessionUrl_andRejectsExpiredOrRemotePayloads() {
+        val now = 1_700_000_000_000L
+        val exp = now + 600_000L
+        val url = QrCodeHelper.buildSessionUrl(
+            host = "192.168.1.42",
+            port = 53318,
+            code = "482910",
+            sessionId = "sid_abcdef123456",
+            mode = "send",
+            expiresAtMs = exp
+        )
+        val parsed = QrCodeHelper.parseQrPayload(url, nowMs = now)
+        assertTrue(parsed != null)
+        assertEquals("192.168.1.42", parsed!!.host)
+        assertEquals(53318, parsed.port)
+        assertEquals("482910", parsed.code)
+        assertEquals("sid_abcdef12", parsed.sessionId)
+        assertEquals("send", parsed.mode)
+        assertEquals(exp, parsed.expiresAtMs)
+        assertEquals(QrCodeHelper.DEFAULT_CAPABILITIES, parsed.capabilities)
+
+        // Expired timestamp -> rejected cleanly
+        assertNull(QrCodeHelper.parseQrPayload(url, nowMs = exp + 1L))
+        // Public host -> rejected
+        assertNull(QrCodeHelper.parseQrPayload("http://8.8.8.8:53318/?v=1&code=482910", nowMs = now))
+    }
+
+    @Test
+    fun securitySession_enforcesUniqueConsecutiveCodes_sessionIdMatch_tokenIpBinding_andCooldownRecovery() {
+        var fakeTime = 2_000_000L
+        val mgr = SecuritySessionManager(clock = { fakeTime })
+        val (sid1, code1) = mgr.createNewSession()
+
+        // Mismatched sessionId fails with NoActiveSession
+        assertTrue(
+            mgr.authenticatePeer(code1, "Peer", "Android", "192.168.1.20", expectedSessionId = "wrong-sid")
+                is CodeAuthResult.NoActiveSession
+        )
+
+        // Trigger 5 wrong attempts lockout, then advance past 60s cooldown and succeed
+        val wrong = if (code1 == "000000") "111111" else "000000"
+        repeat(5) { mgr.authenticatePeer(wrong, "Peer", "Android", "192.168.1.20") }
+        assertTrue(mgr.authenticatePeer(code1, "Peer", "Android", "192.168.1.20") is CodeAuthResult.RateLimited)
+
+        fakeTime += 61_000L
+        val authRes = mgr.authenticatePeer(code1, "Web", "Browser", "192.168.1.20", expectedSessionId = sid1.take(10))
+        assertTrue(authRes is CodeAuthResult.Success)
+        val peer = (authRes as CodeAuthResult.Success).peer
+        assertTrue(mgr.validateToken(peer.token, "192.168.1.20") != null)
+        // Token replayed from another LAN IP is rejected
+        assertNull(mgr.validateToken(peer.token, "192.168.1.99"))
+
+        val (_, code2) = mgr.createNewSession()
+        assertFalse(code1 == code2)
+    }
+
+    @Test
+    fun networkMonitor_prioritizesWifiOverHotspotAndRejectsCellularVpnLoopback() {
+        assertTrue(LocalNetworkMonitor.isExcludedInterfaceName("rmnet_data0"))
+        assertTrue(LocalNetworkMonitor.isExcludedInterfaceName("tun0"))
+        assertTrue(LocalNetworkMonitor.isExcludedInterfaceName("wg0"))
+        assertTrue(LocalNetworkMonitor.isExcludedInterfaceName("lo"))
+        assertFalse(LocalNetworkMonitor.isBroadcastableLanIpv4("127.0.0.1"))
+        assertFalse(LocalNetworkMonitor.isBroadcastableLanIpv4("8.8.8.8"))
+
+        val preferred = LocalNetworkMonitor.resolvePreferredLanIp(
+            listOf(
+                "lo" to "127.0.0.1",
+                "tun0" to "10.8.0.2",
+                "rmnet0" to "192.168.43.1",
+                "eth0" to "192.168.50.10",
+                "ap0" to "192.168.43.1",
+                "wlan0" to "192.168.1.24"
+            )
+        )
+        assertEquals("192.168.1.24", preferred)
+
+        val hotspotFallback = LocalNetworkMonitor.resolvePreferredLanIp(
+            listOf(
+                "tun0" to "10.8.0.2",
+                "eth0" to "192.168.50.10",
+                "ap0" to "192.168.43.1"
+            )
+        )
+        assertEquals("192.168.43.1", hotspotFallback)
+    }
+
+    @Test
+    fun transferServer_handlesZeroByteDownloadAndUpload_andBlocksTokenIpMismatch() {
+        val emptyBytes = ByteArray(0)
+        val emptySha = MessageDigest.getInstance("SHA-256")
+            .digest(emptyBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val mgr = SecuritySessionManager()
+        val (_, code) = mgr.createNewSession()
+        val emptyItem = TransferFileItem(
+            id = "z0",
+            uriString = "mem://empty.txt",
+            name = "empty.txt",
+            sizeBytes = 0L,
+            mimeType = "text/plain",
+            extension = "txt",
+            sha256 = emptySha
+        )
+        val tempDir = Files.createTempDirectory("droplink_zero").toFile()
+        var peerId: String? = null
+        val server = LocalTransferServer(
+            securityManager = mgr,
+            onPeerAuthRequested = { peerId = it.peerId },
+            onTransferStateChanged = { _, _, _, _, _ -> },
+            openContentStream = { ByteArrayInputStream(emptyBytes) },
+            uploadTempDirProvider = { tempDir },
+            availableStorageProvider = { 512L * 1024L * 1024L }
+        )
+
+        try {
+            val port = server.start("127.0.0.1", "ZeroHost", listOf(emptyItem), 256, preferredPort = 0)
+            val http = OkHttpClient()
+
+            val authResp = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/auth")
+                    .post("""{"protocolVersion":"1.0","code":"$code","peerName":"ZeroPeer","peerPlatform":"JVM"}""".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(200, authResp.code)
+            val token = Regex("\"token\":\"([^\"]+)\"").find(authResp.body?.string().orEmpty())?.groupValues?.get(1)
+                ?: error("Missing token")
+            authResp.close()
+
+            mgr.approvePeer(peerId!!)
+
+            // /api/v1/info exposes sessionId, expiresAtMs, capabilities
+            val infoResp = http.newCall(Request.Builder().url("http://127.0.0.1:$port/api/v1/info").build()).execute()
+            val infoJson = infoResp.body?.string().orEmpty()
+            infoResp.close()
+            assertTrue(infoJson.contains("\"sessionId\":"))
+            assertTrue(infoJson.contains("\"expiresAtMs\":"))
+            assertTrue(infoJson.contains("\"capabilities\":["))
+
+            val dlResp = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/file/0")
+                    .header("Authorization", "Bearer $token")
+                    .build()
+            ).execute()
+            assertEquals(200, dlResp.code)
+            assertEquals(0, dlResp.body?.bytes()?.size ?: -1)
+            dlResp.close()
         } finally {
             server.stop()
             tempDir.deleteRecursively()

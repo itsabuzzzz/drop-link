@@ -413,8 +413,8 @@ fun ReceiveScreen(
                             OutlinedTextField(
                                 value = uiState.hostInput,
                                 onValueChange = onHostChange,
-                                label = { Text("Sender Local IP") },
-                                placeholder = { Text("192.168.1.x") },
+                                label = { Text("Sender IP (optional on same Wi-Fi)") },
+                                placeholder = { Text("Auto-detect or 192.168.1.x") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .weight(2f)
@@ -525,6 +525,27 @@ fun ReceiveScreen(
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
                                 SixDigitCodeDisplay(code = rxHost.secretCode)
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(glass.glassSurface)
+                                        .border(1.dp, glass.glassBorderBottom, RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (rxHost.approvedPeerName != null) "Connected: ${rxHost.approvedPeerName}" else "Waiting for connection",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (rxHost.approvedPeerName != null) glass.success else glass.accent
+                                    )
+                                    Text(
+                                        text = "${rxHost.hostIp.ifEmpty { networkStatus.localIpAddress.orEmpty() }}:${if (rxHost.listenPort > 0) rxHost.listenPort else 53318}",
+                                        style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, color = glass.textSecondary)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = rxHost.localUrl,

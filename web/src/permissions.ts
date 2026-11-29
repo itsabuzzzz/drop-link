@@ -170,7 +170,12 @@ export async function probeLocalNetworkConnection(
       platform: data.platform ?? 'Android',
       mode: data.mode ?? 'send',
       active: data.active,
-      remainingSec: Number(data.remainingSec ?? 0)
+      remainingSec: Number(data.remainingSec ?? 0),
+      sessionId: typeof data.sessionId === 'string' ? data.sessionId : undefined,
+      expiresAtMs: typeof data.expiresAtMs === 'number' ? data.expiresAtMs : undefined,
+      capabilities: Array.isArray(data.capabilities)
+        ? data.capabilities.map((c) => String(c))
+        : undefined
     };
     if (!info.active) {
       return {

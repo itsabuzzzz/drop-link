@@ -48,6 +48,9 @@ class SecuritySessionManager(
     var isActive: Boolean = false
         private set
 
+    @Volatile
+    private var previousSecretCode: String = ""
+
     private val tokens = ConcurrentHashMap<String, PeerAuthInfo>()
     private val failedAttemptsByIp = ConcurrentHashMap<String, MutableList<Long>>()
     private val lockedUntilByIp = ConcurrentHashMap<String, Long>()
@@ -62,12 +65,18 @@ class SecuritySessionManager(
 
     @Synchronized
     fun createNewSession(): Pair<String, String> {
+        val prev = secretCode
         clearSession()
+        if (prev.isNotEmpty()) previousSecretCode = prev
         val idBytes = ByteArray(18)
         random.nextBytes(idBytes)
         sessionId = Base64.getUrlEncoder().withoutPadding().encodeToString(idBytes)
-        val codeInt = random.nextInt(1_000_000)
-        secretCode = String.format("%06d", codeInt)
+        var candidate: String
+        do {
+            candidate = String.format("%06d", random.nextInt(1_000_000))
+        } while (candidate == previousSecretCode)
+        secretCode = candidate
+        previousSecretCode = candidate
         val now = clock()
         createdAtMs = now
         expiresAtMs = now + CODE_EXPIRY_MS
@@ -93,9 +102,14 @@ class SecuritySessionManager(
         submittedCode: String,
         peerName: String,
         peerPlatform: String,
-        remoteIp: String
+        remoteIp: String,
+        expectedSessionId: String? = null
     ): CodeAuthResult {
         if (!isActive) return CodeAuthResult.NoActiveSession
+        val sidCheck = expectedSessionId?.trim().orEmpty()
+        if (sidCheck.isNotEmpty() && !sessionId.startsWith(sidCheck)) {
+            return CodeAuthResult.NoActiveSession
+        }
         val now = clock()
         if (now >= expiresAtMs) {
             clearSession()
@@ -157,10 +171,11 @@ class SecuritySessionManager(
         return CodeAuthResult.Success(info)
     }
 
-    fun validateToken(token: String?): PeerAuthInfo? {
+    fun validateToken(token: String?, remoteIp: String? = null): PeerAuthInfo? {
         if (!isActive || isExpired() || token.isNullOrBlank()) return null
         val peer = tokens[token] ?: return null
         if (peer.rejected) return null
+        if (remoteIp != null && peer.remoteIp != remoteIp) return null
         return peer
     }
 

@@ -330,7 +330,7 @@ class LocalTransferServer(
 
                 method == "GET" && (path == "/api/v1/info" || path == "/api/info") -> {
                     val active = securityManager.isActive && !securityManager.isExpired()
-                    val jsonStr = """{"protocolVersion":${jsonQuote(PROTOCOL_VERSION)},"deviceName":${jsonQuote(deviceName)},"platform":"Android","mode":${jsonQuote(serverMode)},"active":$active,"remainingSec":${securityManager.remainingExpirySeconds()}}"""
+                    val jsonStr = """{"protocolVersion":${jsonQuote(PROTOCOL_VERSION)},"deviceName":${jsonQuote(deviceName)},"platform":"Android","mode":${jsonQuote(serverMode)},"active":$active,"sessionId":${jsonQuote(securityManager.sessionId.take(12))},"expiresAtMs":${securityManager.expiresAtMs},"remainingSec":${securityManager.remainingExpirySeconds()},"capabilities":["dl","ul","range","sha256"]}"""
                     sendJson(output, 200, jsonStr, allowedOrigin)
                 }
 
@@ -347,10 +347,11 @@ class LocalTransferServer(
                         return
                     }
                     val code = fields["code"].orEmpty()
+                    val sid = fields["sessionId"] ?: fields["sid"]
                     val peerName = fields["peerName"] ?: "Local Device"
                     val peerPlatform = fields["peerPlatform"] ?: "Unknown"
 
-                    when (val res = securityManager.authenticatePeer(code, peerName, peerPlatform, remoteIp)) {
+                    when (val res = securityManager.authenticatePeer(code, peerName, peerPlatform, remoteIp, sid)) {
                         is CodeAuthResult.Success -> {
                             onPeerAuthRequested(
                                 PendingPeerRequest(
@@ -389,7 +390,7 @@ class LocalTransferServer(
                 }
 
                 method == "GET" && (path == "/api/v1/session" || path == "/api/session") -> {
-                    val peer = securityManager.validateToken(authToken)
+                    val peer = securityManager.validateToken(authToken, remoteIp)
                     if (peer == null) {
                         sendJson(output, 401, jsonError("Unauthorized or expired session"), allowedOrigin)
                         return
@@ -408,12 +409,12 @@ class LocalTransferServer(
                     } else {
                         "[]"
                     }
-                    val jsonStr = """{"protocolVersion":${jsonQuote(PROTOCOL_VERSION)},"status":${jsonQuote(statusStr)},"approved":${peer.approved},"mode":${jsonQuote(serverMode)},"remainingSec":${securityManager.remainingExpirySeconds()},"deviceName":${jsonQuote(deviceName)},"files":$filesJsonArray}"""
+                    val jsonStr = """{"protocolVersion":${jsonQuote(PROTOCOL_VERSION)},"status":${jsonQuote(statusStr)},"approved":${peer.approved},"mode":${jsonQuote(serverMode)},"sessionId":${jsonQuote(securityManager.sessionId.take(12))},"expiresAtMs":${securityManager.expiresAtMs},"remainingSec":${securityManager.remainingExpirySeconds()},"deviceName":${jsonQuote(deviceName)},"files":$filesJsonArray}"""
                     sendJson(output, 200, jsonStr, allowedOrigin)
                 }
 
                 method == "POST" && (path == "/api/v1/receiver-action" || path == "/api/receiver-action") -> {
-                    val peer = securityManager.validateToken(authToken)
+                    val peer = securityManager.validateToken(authToken, remoteIp)
                     if (peer == null) {
                         sendJson(output, 401, jsonError("Unauthorized"), allowedOrigin)
                         return
@@ -460,13 +461,13 @@ class LocalTransferServer(
                 }
 
                 method == "GET" && (path.startsWith("/api/v1/file/") || path.startsWith("/api/file/")) -> {
-                    val peer = securityManager.validateToken(authToken)
+                    val peer = securityManager.validateToken(authToken, remoteIp)
                     if (peer == null || !peer.approved || peer.rejected) {
                         sendJson(output, 403, jsonError("Transfer not approved"), allowedOrigin)
                         return
                     }
-                    if (isCancelled.get()) {
-                        sendJson(output, 410, jsonError("Transfer cancelled"), allowedOrigin)
+                    if (isCancelled.get() || securityManager.isExpired()) {
+                        sendJson(output, 410, jsonError("Transfer cancelled or expired"), allowedOrigin)
                         return
                     }
                     if (isPaused.get()) {
@@ -488,7 +489,7 @@ class LocalTransferServer(
                 }
 
                 isUploadInitPath -> {
-                    handleUploadInit(input, output, contentLength, authToken, allowedOrigin)
+                    handleUploadInit(input, output, contentLength, authToken, remoteIp, allowedOrigin)
                 }
 
                 isUploadChunkPath -> {
@@ -497,7 +498,7 @@ class LocalTransferServer(
                     } else {
                         path.removePrefix("/api/upload/chunk/")
                     }
-                    handleUploadChunk(idxStr.toIntOrNull(), headers, input, output, contentLength, authToken, allowedOrigin)
+                    handleUploadChunk(idxStr.toIntOrNull(), headers, input, output, contentLength, authToken, remoteIp, allowedOrigin)
                 }
 
                 method == "POST" && (path.startsWith("/api/v1/upload/finish/") || path.startsWith("/api/upload/finish/")) -> {
@@ -506,11 +507,11 @@ class LocalTransferServer(
                     } else {
                         path.removePrefix("/api/upload/finish/")
                     }
-                    handleUploadFinish(idxStr.toIntOrNull(), input, output, contentLength, authToken, allowedOrigin)
+                    handleUploadFinish(idxStr.toIntOrNull(), input, output, contentLength, authToken, remoteIp, allowedOrigin)
                 }
 
                 method == "POST" && (path == "/api/v1/upload/cancel" || path == "/api/upload/cancel") -> {
-                    val peer = securityManager.validateToken(authToken)
+                    val peer = securityManager.validateToken(authToken, remoteIp)
                     if (peer == null) {
                         sendJson(output, 401, jsonError("Unauthorized"), allowedOrigin)
                         return
@@ -538,19 +539,20 @@ class LocalTransferServer(
         output: OutputStream,
         contentLength: Long,
         authToken: String?,
+        remoteIp: String,
         allowedOrigin: String?
     ) {
         if (serverMode != "receive") {
             sendJson(output, 405, jsonError("Host is not in receive mode"), allowedOrigin)
             return
         }
-        val peer = securityManager.validateToken(authToken)
+        val peer = securityManager.validateToken(authToken, remoteIp)
         if (peer == null || !peer.approved || peer.rejected) {
             sendJson(output, 403, jsonError("Receiver approval pending"), allowedOrigin)
             return
         }
-        if (isCancelled.get()) {
-            sendJson(output, 410, jsonError("Transfer session cancelled"), allowedOrigin)
+        if (isCancelled.get() || securityManager.isExpired()) {
+            sendJson(output, 410, jsonError("Transfer session cancelled or expired"), allowedOrigin)
             return
         }
 
@@ -649,19 +651,20 @@ class LocalTransferServer(
         output: OutputStream,
         contentLength: Long,
         authToken: String?,
+        remoteIp: String,
         allowedOrigin: String?
     ) {
         if (serverMode != "receive") {
             sendJson(output, 405, jsonError("Host is not in receive mode"), allowedOrigin)
             return
         }
-        val peer = securityManager.validateToken(authToken)
+        val peer = securityManager.validateToken(authToken, remoteIp)
         if (peer == null || !peer.approved || peer.rejected) {
             sendJson(output, 403, jsonError("Receiver approval pending"), allowedOrigin)
             return
         }
-        if (isCancelled.get()) {
-            sendJson(output, 410, jsonError("Transfer cancelled"), allowedOrigin)
+        if (isCancelled.get() || securityManager.isExpired()) {
+            sendJson(output, 410, jsonError("Transfer cancelled or expired"), allowedOrigin)
             return
         }
         if (isPaused.get()) {
@@ -735,15 +738,20 @@ class LocalTransferServer(
         output: OutputStream,
         contentLength: Long,
         authToken: String?,
+        remoteIp: String,
         allowedOrigin: String?
     ) {
         if (serverMode != "receive") {
             sendJson(output, 405, jsonError("Host is not in receive mode"), allowedOrigin)
             return
         }
-        val peer = securityManager.validateToken(authToken)
+        val peer = securityManager.validateToken(authToken, remoteIp)
         if (peer == null || !peer.approved || peer.rejected) {
             sendJson(output, 403, jsonError("Receiver approval pending"), allowedOrigin)
+            return
+        }
+        if (isCancelled.get() || securityManager.isExpired()) {
+            sendJson(output, 410, jsonError("Transfer cancelled or expired"), allowedOrigin)
             return
         }
         if (contentLength > 0L) {
