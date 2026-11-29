@@ -41,9 +41,13 @@ jobs:
       - name: Run web unit tests
         run: npm test
 
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
       - name: Build web application
         env:
-          VITE_BASE_PATH: /Drop-link-/
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path || format('/{0}/', github.event.repository.name) }}
         run: npm run build
 
       - name: Verify production output
@@ -59,10 +63,8 @@ jobs:
           test -f dist/favicon-32.png
           test -f dist/apple-touch-icon.png
           grep -q "DropLink" dist/index.html
-          grep -q "/Drop-link-/assets/" dist/index.html
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+          grep -q "assets/index-" dist/index.html
+          ! grep -q "/src/main.ts" dist/index.html
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v4

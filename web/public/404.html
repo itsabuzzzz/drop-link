@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#F7F9FC" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#090F1A" media="(prefers-color-scheme: dark)" />
-  <link rel="icon" type="image/png" sizes="192x192" href="/Drop-link-/droplink-logo-192.png" />
-  <link rel="icon" type="image/png" sizes="32x32" href="/Drop-link-/favicon-32.png" />
-  <link rel="icon" type="image/svg+xml" href="/Drop-link-/droplink-logo.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./droplink-logo-192.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+  <link rel="icon" type="image/svg+xml" href="./droplink-logo.svg" />
   <title>DropLink · Page Not Found</title>
   <style>
     * { box-sizing: border-box; }
@@ -97,23 +97,28 @@
 </head>
 <body>
   <main class="card">
-    <img class="logo" src="/Drop-link-/droplink-logo-192.png" alt="DropLink logo" width="64" height="64" />
+    <img class="logo" src="./droplink-logo-192.png" alt="DropLink logo" width="64" height="64" />
     <div class="badge">DropLink · 404</div>
     <h1>Page Not Found</h1>
     <p>That route isn’t available in DropLink. Return to the app to share files directly over local Wi-Fi.</p>
-    <a class="btn" href="/Drop-link-/">Open DropLink</a>
+    <a id="openDropLinkBtn" class="btn" href="./">Open DropLink</a>
     <div class="support">
       Need help? Contact <a href="mailto:hello.ahmad.digital@gmail.com">hello.ahmad.digital@gmail.com</a>
     </div>
   </main>
   <script>
     (function () {
-      var base = '/Drop-link-/';
-      var path = window.location.pathname || '';
-      var sub = path.indexOf(base) === 0 ? path.slice(base.length) : path.replace(/^\/+/, '');
-      sub = sub.replace(/\/+$/, '').toLowerCase();
+      var parts = (window.location.pathname || '').split('/').filter(Boolean);
+      var repoBase = parts.length > 0 && (parts[0] === 'Drop-link-' || parts[0] === 'Drop-link')
+        ? '/' + parts[0] + '/'
+        : '/';
+      var btn = document.getElementById('openDropLinkBtn');
+      if (btn) btn.setAttribute('href', repoBase);
+      var sub = (parts.length > 0 && (parts[0] === 'Drop-link-' || parts[0] === 'Drop-link')
+        ? parts.slice(1).join('/')
+        : parts.join('/')).toLowerCase();
       if (sub === 'send' || sub === 'receive' || sub === 'history' || sub === 'settings') {
-        window.location.replace(base + (window.location.search || '') + '#/' + sub);
+        window.location.replace(repoBase + (window.location.search || '') + '#/' + sub);
       }
     })();
   </script>
