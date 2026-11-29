@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F7F9FC" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#090F1A" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/Drop-link-/droplink-logo-192.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/Drop-link-/favicon-32.png" />
+  <link rel="icon" type="image/svg+xml" href="/Drop-link-/droplink-logo.svg" />
+  <title>DropLink · Page Not Found</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Inter", "Segoe UI", Roboto, sans-serif;
+      color: #0F172A;
+      background:
+        radial-gradient(circle at 85% 12%, rgba(10, 132, 255, 0.12), transparent 50%),
+        linear-gradient(155deg, #F7F9FC 0%, #EDF3FB 52%, #E3EEFF 100%);
+      display: grid;
+      place-items: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: rgba(255, 255, 255, 0.84);
+      border: 1px solid rgba(201, 221, 248, 0.72);
+      border-radius: 28px;
+      padding: 28px 24px;
+      box-shadow: 0 14px 32px rgba(11, 59, 140, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      text-align: center;
+    }
+    .logo {
+      width: 64px;
+      height: 64px;
+      border-radius: 18px;
+      object-fit: cover;
+      margin: 0 auto 14px;
+      display: block;
+      box-shadow: 0 8px 20px rgba(10, 132, 255, 0.16);
+    }
+    .badge {
+      display: inline-flex;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: #EAF4FF;
+      color: #0A84FF;
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 8px; font-size: 22px; font-weight: 700; letter-spacing: -0.35px; }
+    p { margin: 0 0 20px; color: #475569; font-size: 14.5px; line-height: 1.5; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 52px;
+      padding: 12px 18px;
+      border-radius: 16px;
+      background: #0A84FF;
+      color: #fff;
+      font-weight: 600;
+      font-size: 15px;
+      text-decoration: none;
+      box-shadow: 0 8px 18px rgba(10, 132, 255, 0.22);
+    }
+    .support {
+      margin-top: 18px;
+      font-size: 13px;
+      color: #475569;
+    }
+    .support a { color: #0A84FF; font-weight: 600; text-decoration: none; }
+    @media (prefers-color-scheme: dark) {
+      body {
+        color: #F8FAFC;
+        background:
+          radial-gradient(circle at 85% 12%, rgba(56, 152, 255, 0.14), transparent 50%),
+          linear-gradient(155deg, #090F1A 0%, #121C2E 52%, #0D1D35 100%);
+      }
+      .card {
+        background: rgba(20, 32, 54, 0.80);
+        border-color: rgba(148, 163, 184, 0.18);
+        box-shadow: 0 18px 36px rgba(0, 0, 0, 0.35);
+      }
+      .badge { background: rgba(56, 152, 255, 0.16); color: #3898FF; }
+      p, .support { color: #94A3B8; }
+      .support a { color: #3898FF; }
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="/Drop-link-/droplink-logo-192.png" alt="DropLink logo" width="64" height="64" />
+    <div class="badge">DropLink · 404</div>
+    <h1>Page Not Found</h1>
+    <p>That route isn’t available in DropLink. Return to the app to share files directly over local Wi-Fi.</p>
+    <a class="btn" href="/Drop-link-/">Open DropLink</a>
+    <div class="support">
+      Need help? Contact <a href="mailto:hello.ahmad.digital@gmail.com">hello.ahmad.digital@gmail.com</a>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var base = '/Drop-link-/';
+      var path = window.location.pathname || '';
+      var sub = path.indexOf(base) === 0 ? path.slice(base.length) : path.replace(/^\/+/, '');
+      sub = sub.replace(/\/+$/, '').toLowerCase();
+      if (sub === 'send' || sub === 'receive' || sub === 'history' || sub === 'settings') {
+        window.location.replace(base + (window.location.search || '') + '#/' + sub);
+      }
+    })();
+  </script>
+</body>
+</html>

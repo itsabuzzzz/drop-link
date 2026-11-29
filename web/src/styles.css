@@ -1,0 +1,1086 @@
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("./assets/fonts/plus_jakarta_sans.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Liquid Glass Light Palette (Default — Exact match to Android Color.kt / Theme.kt) */
+:root,
+[data-theme="light"] {
+  --bg-top: #f7f9fc;
+  --bg-mid: #edf3fb;
+  --bg-bottom: #e3eeff;
+  --glow-accent: rgba(10, 132, 255, 0.11);
+  --glow-specular: rgba(255, 255, 255, 0.58);
+
+  --glass-surface: rgba(255, 255, 255, 0.74);
+  --glass-elevated: rgba(255, 255, 255, 0.88);
+  --glass-row: rgba(255, 255, 255, 0.7);
+  --glass-input: rgba(255, 255, 255, 0.92);
+  --glass-border-top: rgba(255, 255, 255, 0.95);
+  --glass-border-bottom: rgba(201, 221, 248, 0.65);
+  --glass-shadow: 0 10px 26px rgba(11, 59, 140, 0.08);
+  --glass-shadow-elevated: 0 16px 36px rgba(11, 59, 140, 0.11);
+
+  --accent: #0a84ff;
+  --accent-hover: #0066cc;
+  --accent-grad-start: #3898ff;
+  --accent-soft: #eaf4ff;
+  --accent-border: rgba(10, 132, 255, 0.3);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+
+  --success: #10b981;
+  --success-soft: #e7f9f2;
+  --warning: #f59e0b;
+  --warning-soft: #fef6e7;
+  --error: #ef4444;
+  --error-soft: #feecec;
+
+  --radius-sm: 14px;
+  --radius-md: 20px;
+  --radius-lg: 26px;
+  --radius-xl: 28px;
+}
+
+/* Midnight Dark Palette (Exact match to Android DarkLiquidGlassColors) */
+[data-theme="dark"] {
+  --bg-top: #090f1a;
+  --bg-mid: #121c2e;
+  --bg-bottom: #0d1d35;
+  --glow-accent: rgba(56, 152, 255, 0.16);
+  --glow-specular: rgba(255, 255, 255, 0.05);
+
+  --glass-surface: rgba(26, 39, 63, 0.78);
+  --glass-elevated: rgba(33, 49, 78, 0.88);
+  --glass-row: rgba(26, 39, 63, 0.76);
+  --glass-input: rgba(33, 49, 78, 0.9);
+  --glass-border-top: rgba(255, 255, 255, 0.16);
+  --glass-border-bottom: rgba(43, 62, 94, 0.48);
+  --glass-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
+  --glass-shadow-elevated: 0 18px 40px rgba(0, 0, 0, 0.42);
+
+  --accent: #3898ff;
+  --accent-hover: #5aaaff;
+  --accent-grad-start: #5cb0ff;
+  --accent-soft: #132d4e;
+  --accent-border: rgba(56, 152, 255, 0.35);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #94a3b8;
+
+  --success: #10b981;
+  --success-soft: #0f3528;
+  --warning: #f59e0b;
+  --warning-soft: #3b2c0e;
+  --error: #ef4444;
+  --error-soft: #3c1618;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  color: var(--text-primary);
+  background:
+    radial-gradient(circle at 85% 12%, var(--glow-accent), transparent 52%),
+    radial-gradient(circle at 15% 45%, var(--glow-specular), transparent 46%),
+    linear-gradient(155deg, var(--bg-top) 0%, var(--bg-mid) 52%, var(--bg-bottom) 100%);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-root {
+  min-height: 100dvh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: max(14px, env(safe-area-inset-top));
+  padding-right: max(18px, env(safe-area-inset-right));
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+  padding-left: max(18px, env(safe-area-inset-left));
+}
+
+/* Centered Android Screen Column (widthIn(max = 580.dp)) */
+.android-shell {
+  width: 100%;
+  max-width: 580px;
+  min-width: 0;
+  min-height: calc(100dvh - 34px);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.home-shell {
+  justify-content: space-between;
+  gap: 0;
+}
+
+.home-main-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px 0;
+}
+
+/* Boot Screen */
+.boot-screen {
+  min-height: 78dvh;
+  width: 100%;
+  display: grid;
+  place-items: center;
+}
+
+.boot-card {
+  padding: 28px 36px;
+  border-radius: var(--radius-lg);
+  background: var(--glass-elevated);
+  border: 1px solid var(--glass-border-bottom);
+  box-shadow: var(--glass-shadow-elevated), inset 0 1px 0 var(--glass-border-top);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.boot-logo {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  display: block;
+  box-shadow: 0 8px 20px rgba(10, 132, 255, 0.2);
+}
+
+.boot-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+
+.boot-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* Top Bar (Matches HomeScreen.kt exactly) */
+.home-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 2px;
+}
+
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.logo-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: block;
+  box-shadow: 0 8px 18px rgba(10, 132, 255, 0.24);
+  border: 1px solid var(--glass-border-top);
+}
+
+.brand-title {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  line-height: 1.15;
+  color: var(--text-primary);
+}
+
+.brand-subtitle {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.topbar-icons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Circular Glass IconButton (48dp CircleShape) */
+.circle-glass-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border-top);
+  background: var(--glass-surface);
+  color: var(--text-primary);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-border-top);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.circle-glass-btn:hover {
+  border-color: var(--accent-border);
+}
+
+.circle-glass-btn:active {
+  transform: scale(0.95);
+}
+
+.circle-glass-btn.danger {
+  background: var(--error-soft);
+  border-color: rgba(239, 68, 68, 0.25);
+  color: var(--error);
+}
+
+/* Subscreen Headers (SendScreen, ReceiveScreen, HistoryScreen, SettingsScreen) */
+.subscreen-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.subscreen-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.screen-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+  line-height: 1.25;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+/* WifiStatusPill (Matches LiquidGlassComponents.kt) */
+.wifi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--glass-elevated);
+  border: 1px solid var(--glass-border-bottom);
+  box-shadow: inset 0 1px 0 var(--glass-border-top), 0 4px 12px rgba(11, 59, 140, 0.05);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.14s ease;
+}
+
+.wifi-pill:hover {
+  border-color: var(--accent-border);
+}
+
+.wifi-pill:active {
+  transform: scale(0.98);
+}
+
+.wifi-pill.offline {
+  background: var(--error-soft);
+  border-color: rgba(239, 68, 68, 0.28);
+}
+
+.wifi-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wifi-icon-ok {
+  color: var(--success);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.wifi-icon-warn {
+  color: var(--warning);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.wifi-icon-err {
+  color: var(--error);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.discovery-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.radar-icon {
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.radar-icon.active {
+  color: var(--accent);
+}
+
+/* LiquidGlassCard & LiquidGlassInteractiveCard */
+.glass-card {
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border-bottom);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-border-top);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  display: flex;
+  flex-direction: column;
+}
+
+.glass-card.elevated {
+  background: var(--glass-elevated);
+  box-shadow: var(--glass-shadow-elevated), inset 0 1px 0 var(--glass-border-top);
+}
+
+.glass-card.compact {
+  padding: 14px;
+}
+
+.glass-card.info-pad {
+  padding: 16px;
+}
+
+.glass-card.tint-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.glass-card.tint-error {
+  background: var(--error-soft);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+.glass-card.tint-warn {
+  background: var(--warning-soft);
+  border-color: rgba(245, 158, 11, 0.34);
+}
+
+.glass-card.tint-ok {
+  background: var(--success-soft);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.glass-interactive-card {
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-xl);
+  padding: 22px;
+  background: var(--glass-surface);
+  border: 1.1px solid var(--glass-border-bottom);
+  box-shadow: 0 14px 32px rgba(11, 59, 140, 0.09), inset 0 1px 0 var(--glass-border-top);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+[data-theme="dark"] .glass-interactive-card {
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35), inset 0 1px 0 var(--glass-border-top);
+}
+
+.glass-interactive-card.elevated {
+  background: var(--glass-elevated);
+}
+
+.glass-interactive-card:hover {
+  border-color: var(--accent-border);
+  transform: translateY(-1px);
+}
+
+.glass-interactive-card:active {
+  transform: scale(0.975);
+}
+
+.home-action-badge-send {
+  width: 60px;
+  height: 60px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, var(--accent-grad-start), var(--accent));
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 8px 18px rgba(10, 132, 255, 0.28);
+}
+
+.home-action-badge-receive {
+  width: 60px;
+  height: 60px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.action-card-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.action-card-desc {
+  margin-top: 4px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+/* Typography helpers */
+h2.card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.body-medium {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.label-medium {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.label-large {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Home Footer */
+.home-footer {
+  padding-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.support-link {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.support-link:hover {
+  text-decoration: underline;
+}
+
+.active-session-bar {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+/* Material 3 Buttons matching Android heights & corner radii */
+.m3-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 50px;
+  padding: 12px 18px;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.14s ease, background 0.14s ease;
+}
+
+.m3-btn.lg {
+  min-height: 54px;
+  border-radius: 20px;
+  font-size: 16px;
+}
+
+.m3-btn.sm {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 14px;
+  font-size: 13.5px;
+}
+
+.m3-btn.full {
+  width: 100%;
+}
+
+.m3-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.m3-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.m3-btn-filled {
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 8px 18px rgba(10, 132, 255, 0.24);
+}
+
+.m3-btn-filled:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.m3-btn-outlined {
+  background: transparent;
+  border-color: var(--glass-border-bottom);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .m3-btn-outlined {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.m3-btn-outlined:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.m3-btn-error-outlined {
+  background: transparent;
+  border-color: rgba(239, 68, 68, 0.5);
+  color: var(--error);
+}
+
+.m3-btn-error-outlined:hover:not(:disabled) {
+  background: var(--error-soft);
+}
+
+.btn-pair {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.btn-pair > * {
+  flex: 1 1 0;
+  min-width: 130px;
+}
+
+/* Upload Area Card (Matches SendScreen.kt lines 224-293) */
+.upload-area-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 10px 0;
+  cursor: pointer;
+}
+
+.upload-area-card {
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.upload-area-card.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.upload-icon-tile {
+  width: 62px;
+  height: 62px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+
+/* Selected File Rows (Matches SendScreen.kt lines 325-361 & FileTypeBadge) */
+.selected-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 18px;
+  background: var(--glass-row);
+  border: 1px solid var(--glass-border-bottom);
+  min-width: 0;
+}
+
+.file-type-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.file-row-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.file-row-name {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-row-meta {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.row-icon-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.row-icon-btn:hover {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* SixDigitCodeInput (Matches LiquidGlassComponents.kt lines 315-368) */
+.otp-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.otp-hidden-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: text;
+  font-size: 18px;
+  z-index: 2;
+}
+
+.otp-boxes {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.otp-box {
+  height: 56px;
+  border-radius: 16px;
+  background: var(--glass-input);
+  border: 1px solid var(--glass-border-bottom);
+  display: grid;
+  place-items: center;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-weight: 700;
+  font-size: 24px;
+  color: var(--text-primary);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.otp-box.empty {
+  color: rgba(100, 116, 139, 0.35);
+}
+
+.otp-wrapper.is-focused .otp-box.active {
+  border-width: 1.8px;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.14);
+}
+
+/* OutlinedTextField styling matching Android shape = RoundedCornerShape(16.dp) */
+.m3-field-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(84px, 1fr);
+  gap: 10px;
+}
+
+.m3-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.m3-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding-left: 4px;
+}
+
+.m3-input {
+  width: 100%;
+  height: 52px;
+  padding: 0 14px;
+  border-radius: 16px;
+  border: 1px solid var(--glass-border-bottom);
+  background: var(--glass-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 15px;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.m3-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.14);
+}
+
+/* Segmented Pill Selector (Matches HistoryScreen Filter & Settings Appearance) */
+.segmented-pill {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 18px;
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border-bottom);
+}
+
+.segmented-item {
+  height: 40px;
+  border-radius: 14px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.segmented-item.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+/* TransferProgressCard */
+.progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(10, 132, 255, 0.14);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.16s linear;
+}
+
+.progress-fill.done {
+  background: var(--success);
+}
+
+/* Camera Scanner */
+.scanner-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 300px;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 1px solid var(--accent-border);
+  background: #020611;
+}
+
+.scanner-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* History Direction Tile */
+.history-dir-tile {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.history-dir-tile.sent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.history-dir-tile.received {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* Settings Permission Row */
+.perm-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 0;
+}
+
+/* Modal Dialog (Matches Material 3 AlertDialog on Clear Transfer History) */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(9, 15, 26, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 50;
+}
+
+.dialog-surface {
+  width: 100%;
+  max-width: 380px;
+  border-radius: 28px;
+  padding: 24px;
+  background: var(--glass-elevated);
+  border: 1px solid var(--glass-border-bottom);
+  box-shadow: 0 20px 44px rgba(11, 59, 140, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.text-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.text-btn:hover {
+  background: var(--accent-soft);
+}
+
+.text-btn.error {
+  color: var(--error);
+}
+
+.text-btn.error:hover {
+  background: var(--error-soft);
+}
+
+/* Subtle Toast Feedback matching Android Toast */
+.toast-pill {
+  position: fixed;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  z-index: 60;
+  pointer-events: none;
+}
+
+/* Utility layout gaps */
+.row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.row-center {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.col-gap-8 {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.col-gap-12 {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.col-gap-16 {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  border: 2.5px solid rgba(10, 132, 255, 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

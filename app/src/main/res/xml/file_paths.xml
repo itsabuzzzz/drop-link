@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="downloads"
+        path="Download" />
+    <external-files-path
+        name="droplink_downloads"
+        path="Download/DropLink" />
+    <cache-path
+        name="temp_parts"
+        path="droplink_parts" />
+</paths>

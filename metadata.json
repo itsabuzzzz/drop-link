@@ -1,0 +1,6 @@
+{
+  "name": "DropLink",
+  "description": "Local Wi-Fi file sharing with Liquid Glass design, QR & 6-digit code security, and cross-platform browser interoperability.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

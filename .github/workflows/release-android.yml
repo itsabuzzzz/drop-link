@@ -1,0 +1,112 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      release_notes:
+        description: 'Optional extra release notes'
+        required: false
+        default: 'Direct local Wi-Fi file sharing for Android with Liquid Glass UI, QR pairing, explicit approval, and SHA-256 integrity verification.'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Test, Build & Publish Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Run Android unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build Android debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Prepare APK and SHA-256 checksum
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [ -z "$TAG" ]; then
+            TAG="v1.0.0"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK_SRC"
+
+          mkdir -p release-assets
+          APK_OUT="release-assets/DropLink-${TAG}-debug.apk"
+          cp "$APK_SRC" "$APK_OUT"
+
+          SHA256=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          echo "APK_SHA256=$SHA256" >> "$GITHUB_ENV"
+          (cd release-assets && sha256sum "DropLink-${TAG}-debug.apk" > "DropLink-${TAG}-debug.apk.sha256")
+
+          APK_BYTES=$(wc -c < "$APK_OUT" | tr -d ' ')
+          echo "APK_BYTES=$APK_BYTES" >> "$GITHUB_ENV"
+
+      - name: Write release notes
+        env:
+          EXTRA_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## DropLink Android ${RELEASE_TAG}
+
+          ${EXTRA_NOTES:-Direct local Wi-Fi file sharing for Android with Liquid Glass UI, QR pairing, explicit approval, and SHA-256 integrity verification.}
+
+          ### APK Verification
+          - **File:** \`DropLink-${RELEASE_TAG}-debug.apk\`
+          - **Size:** \`${APK_BYTES}\` bytes
+          - **SHA-256:** \`${APK_SHA256}\`
+
+          ### Installation Instructions
+          1. Download \`DropLink-${RELEASE_TAG}-debug.apk\` on your Android device (Android 7.0+ / API 24+).
+          2. Open the downloaded file and allow **Install unknown apps** for your browser or Files app if prompted.
+          3. Verify the APK checksum against \`DropLink-${RELEASE_TAG}-debug.apk.sha256\` if desired.
+          4. Connect both devices to the same Wi-Fi network or mobile hotspot and open DropLink.
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "release-assets/DropLink-${RELEASE_TAG}-debug.apk" \
+              "release-assets/DropLink-${RELEASE_TAG}-debug.apk.sha256" \
+              --clobber
+            gh release edit "${RELEASE_TAG}" \
+              --title "DropLink ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          else
+            gh release create "${RELEASE_TAG}" \
+              "release-assets/DropLink-${RELEASE_TAG}-debug.apk" \
+              "release-assets/DropLink-${RELEASE_TAG}-debug.apk.sha256" \
+              --title "DropLink ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          fi

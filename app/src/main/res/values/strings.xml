@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">DropLink</string>
+    <string name="notification_channel_name">DropLink Transfers</string>
+    <string name="notification_channel_desc">Shows progress for active local Wi-Fi file transfers.</string>
+</resources>
