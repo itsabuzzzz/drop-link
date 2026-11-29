@@ -9,11 +9,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   android:
     name: Android Unit Tests & Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,17 +30,94 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Cache Robolectric runtime artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x ./gradlew
 
       - name: Run Android unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          run_with_retry() {
+            local max_attempts=3
+            local attempt=1
+            local delays=(20 45)
+            local log_file="/tmp/gradle-test.log"
+            while [ "$attempt" -le "$max_attempts" ]; do
+              echo "::group::Android unit tests attempt ${attempt}/${max_attempts}"
+              if ./gradlew :app:testDebugUnitTest \
+                --no-daemon \
+                --no-configuration-cache \
+                -Dorg.gradle.workers.max=2 \
+                -Dorg.gradle.internal.http.connectionTimeout=60000 \
+                -Dorg.gradle.internal.http.socketTimeout=60000 2>&1 | tee "$log_file"; then
+                echo "::endgroup::"
+                return 0
+              fi
+              echo "::endgroup::"
+              if grep -q "There were failing tests" "$log_file"; then
+                echo "::error::Android unit tests failed with test assertion failures (not retrying)."
+                return 1
+              fi
+              if ! grep -qiE "429|Too Many Requests|Could not download|Could not resolve|Connection reset|Read timed out|timed out|Temporary failure in name resolution" "$log_file"; then
+                echo "::error::Gradle failed for a non-transient error (not retrying)."
+                return 1
+              fi
+              if [ "$attempt" -eq "$max_attempts" ]; then
+                echo "::error::Android dependency download failed after ${max_attempts} attempts."
+                return 1
+              fi
+              local wait_sec="${delays[$((attempt - 1))]}"
+              echo "::warning::Transient dependency download error detected; retrying in ${wait_sec}s..."
+              sleep "$wait_sec"
+              attempt=$((attempt + 1))
+            done
+          }
+          run_with_retry
 
       - name: Build Android debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          max_attempts=3
+          attempt=1
+          delays=(20 45)
+          log_file="/tmp/gradle-assemble.log"
+          while [ "$attempt" -le "$max_attempts" ]; do
+            echo "::group::Android assembleDebug attempt ${attempt}/${max_attempts}"
+            if ./gradlew :app:assembleDebug \
+              --no-daemon \
+              --no-configuration-cache \
+              -Dorg.gradle.workers.max=2 \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 2>&1 | tee "$log_file"; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if ! grep -qiE "429|Too Many Requests|Could not download|Could not resolve|Connection reset|Read timed out|timed out|Temporary failure in name resolution" "$log_file"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              exit 1
+            fi
+            wait_sec="${delays[$((attempt - 1))]}"
+            echo "::warning::Transient dependency download error detected; retrying in ${wait_sec}s..."
+            sleep "$wait_sec"
+            attempt=$((attempt + 1))
+          done
 
       - name: Verify debug APK exists
         run: test -f app/build/outputs/apk/debug/app-debug.apk
@@ -70,6 +153,8 @@ jobs:
         run: npm test
 
       - name: Type-check & build production PWA bundle
+        env:
+          VITE_BASE_PATH: /Drop-link-/
         run: npm run build
 
       - name: Verify web build artifacts

@@ -23,6 +23,8 @@ jobs:
     name: Test, Build & Publish Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,6 +35,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Cache Robolectric runtime artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -40,10 +50,72 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Run Android unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          max_attempts=3
+          attempt=1
+          delays=(20 45)
+          log_file="/tmp/gradle-release-test.log"
+          while [ "$attempt" -le "$max_attempts" ]; do
+            echo "::group::Android release unit tests attempt ${attempt}/${max_attempts}"
+            if ./gradlew :app:testDebugUnitTest \
+              --no-daemon \
+              --no-configuration-cache \
+              -Dorg.gradle.workers.max=2 \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 2>&1 | tee "$log_file"; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if grep -q "There were failing tests" "$log_file"; then
+              echo "::error::Android unit tests failed with test assertion failures."
+              exit 1
+            fi
+            if ! grep -qiE "429|Too Many Requests|Could not download|Could not resolve|Connection reset|Read timed out|timed out|Temporary failure in name resolution" "$log_file"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              exit 1
+            fi
+            wait_sec="${delays[$((attempt - 1))]}"
+            echo "::warning::Transient dependency download error detected; retrying in ${wait_sec}s..."
+            sleep "$wait_sec"
+            attempt=$((attempt + 1))
+          done
 
       - name: Build Android debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          max_attempts=3
+          attempt=1
+          delays=(20 45)
+          log_file="/tmp/gradle-release-assemble.log"
+          while [ "$attempt" -le "$max_attempts" ]; do
+            echo "::group::Android release assembleDebug attempt ${attempt}/${max_attempts}"
+            if ./gradlew :app:assembleDebug \
+              --no-daemon \
+              --no-configuration-cache \
+              -Dorg.gradle.workers.max=2 \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 2>&1 | tee "$log_file"; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if ! grep -qiE "429|Too Many Requests|Could not download|Could not resolve|Connection reset|Read timed out|timed out|Temporary failure in name resolution" "$log_file"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              exit 1
+            fi
+            wait_sec="${delays[$((attempt - 1))]}"
+            echo "::warning::Transient dependency download error detected; retrying in ${wait_sec}s..."
+            sleep "$wait_sec"
+            attempt=$((attempt + 1))
+          done
 
       - name: Prepare APK and SHA-256 checksum
         env:

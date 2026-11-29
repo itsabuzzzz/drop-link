@@ -58,11 +58,15 @@ android {
   testOptions {
     unitTests {
       isIncludeAndroidResources = true
+      val robolectricRepoUrl = providers.environmentVariable("ROBOLECTRIC_DEPENDENCY_REPO_URL").orNull
       all { test ->
         val cachedSdkDir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
         if (cachedSdkDir.exists()) {
           test.systemProperty("robolectric.offline", "true")
           test.systemProperty("robolectric.dependency.dir", cachedSdkDir.absolutePath)
+        } else if (!robolectricRepoUrl.isNullOrBlank()) {
+          test.systemProperty("robolectric.dependency.repo.url", robolectricRepoUrl)
+          test.systemProperty("robolectric.dependency.repo.id", "maven-central-mirror")
         }
       }
     }
