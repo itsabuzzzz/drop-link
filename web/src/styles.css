@@ -1188,3 +1188,16 @@ summary:focus-visible {
 .secondary-details summary::-webkit-details-marker {
   display: none;
 }
+
+.session-url-text {
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.get-file-cta {
+  letter-spacing: 0.04em;
+  font-weight: 700;
+}
+

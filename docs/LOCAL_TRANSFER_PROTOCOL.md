@@ -15,14 +15,14 @@ DropLink strictly transfers files over the **same local network** (RFC 1918 IPv4
 | **Android App** | **Android App** | Yes | Android Sender runs `LocalTransferServer` bound to LAN IPv4 + NSD `_droplink._tcp.`. Android Receiver discovers via NSD, scans QR, or enters IP + 6-digit code and streams via `LocalTransferClient`. |
 | **Android App** | **Independent Web App / iPhone Safari / Desktop Browser** | Yes (local HTTP / LAN context) | Android Sender hosts `LocalTransferServer` (`mode = "send"`) on local Wi-Fi (`http://<lan-ip>:<port>`). Browser connects directly with 6-digit code + sender approval and streams files via Fetch / File System Access API / Blob fallback. |
 | **Independent Web App / Browser** | **Android App** | Yes (local HTTP / LAN context) | Android Receiver hosts `LocalTransferServer` (`mode = "receive"` via Receive Files → Show Receive Code & QR). Browser connects with 6-digit code + receiver approval and uploads 256 KB verified chunks to `/api/v1/upload/*`. |
-| **Browser** | **Browser** | **Not Supported Directly** | Modern browsers cannot open raw listening TCP/HTTP servers or perform mDNS discovery without a native companion host or cloud signaling server (which violates DropLink's local-only, no-cloud-relay architecture). |
-| **Different Wi-Fi / Cellular / Remote IP** | Any | **Rejected** | Non-LAN addresses are rejected on both Android client/server and the web UI validator. |
+| **Browser** | **Browser** | Yes (WebRTC DataChannel) | Browser Sender (`WebRtcSendSessionHost`, `dlo1:`) and Browser Receiver (`WebRtcReceiveSessionHost`, `dlr1:` + **GET FILE**) exchange SDP/6-digit codes via QR, same-browser `BroadcastChannel`, or an optional ephemeral `/api/signal/*` server (metadata-only, `<= 32 KB`, zero file storage). Files transfer directly P2P over ordered binary DataChannels with SHA-256 verification. |
+| **Different Wi-Fi / Cellular / Remote IP (Android HTTP)** | Any | **Rejected** | Non-LAN HTTP addresses are rejected on both Android client/server and the web UI validator. |
 
-### Mixed-Content Note for Public HTTPS Web Hosting
-When the independent web app is loaded from an `https://` origin (such as `https://itsabuzzzz.github.io/Drop-link-/`), browsers enforce **Mixed Content** and **Private Network Access** policies that block `fetch()` calls from an `https://` page to a plain `http://192.168.x.x` LAN server (notably in iOS Safari and modern Chromium).  
-**Supported solution:**
-1. Open the Android host's embedded local companion URL (`http://<lan-ip>:<port>/`) directly on the same Wi-Fi, **OR**
-2. When accessing the static GitHub Pages URL, the Web UI explicitly detects mixed-content restrictions and guides the user to open the host's local `http://<lan-ip>:<port>/?v=1&code=...` (or `&mode=receive`) URL directly in Safari/Chrome — keeping 100% of file traffic on the local Wi-Fi with zero cloud relay.
+### Direct LAN Navigation Note for Public HTTPS Web Hosting
+When the independent web app is loaded from an `https://` origin (such as `https://itsabuzzzz.github.io/Drop-link-/`), browsers block background `fetch()` calls from `https://` to a plain `http://192.168.x.x` LAN Android host.  
+**Behavior:**
+1. Browser-to-browser transfers work directly over `https://` via WebRTC DataChannels (no mixed-content issue).
+2. When explicitly connecting from the HTTPS web app to an Android LAN IP (`192.168.x.x:53318`), the Web UI navigates directly to the Android host's `http://<lan-ip>:<port>/?v=1&code=...` (or `&mode=receive`) URL so 100% of LAN traffic runs natively on local Wi-Fi.
 
 ---
 

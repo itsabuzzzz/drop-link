@@ -14,8 +14,9 @@ Need help with DropLink? Contact `hello.ahmad.digital@gmail.com` for setup, conn
 | Deliverable | Location | Role | Key Stack |
 |---|---|---|---|
 | **Native Android App** | `app/` | Full **Sender + Receiver** (including Receive-from-Web host mode) over local Wi-Fi/hotspot | Kotlin, Jetpack Compose (Liquid Glass Material 3), NSD (`_droplink._tcp.`), CameraX + ZXing QR, `LocalTransferServer` (RFC 1918 LAN-bound HTTP/1.1), OkHttp `LocalTransferClient`, `TransferForegroundService` (`dataSync`), Room history, DataStore preferences |
-| **Independent Web PWA** | `web/` | Browser **Sender + Receiver + History** compatible with Protocol v1.0 | Vite, TypeScript, CSS Liquid Glass (Light/Dark), `jsQR` lazy camera scanner, chunked upload (`/api/v1/upload/*`), File System Access streaming + bounded Blob fallback, pure-TS incremental SHA-256 (`sha256.ts`), Service Worker app-shell cache |
-| **Shared Protocol Spec** | `docs/LOCAL_TRANSFER_PROTOCOL.md` | Protocol v1.0 contract (`/api/v1/*`) | Ephemeral 6-digit `SecureRandom` pairing, host Approve gate, `Range` download resume, chunked `X-Upload-Offset` uploads, SHA-256 verification |
+| **Independent Web PWA** | `web/` | Two-way browser **Send + Receive** (`WebRTC DataChannel` between browsers + Protocol v1.0 `/api/v1/*` with Android APK) + History + Settings | Vite, TypeScript, CSS Liquid Glass (Auto/Light/Dark), `jsQR` lazy camera scanner, `qrcode` QR generator, `WebRtcSendSessionHost`, `WebRtcReceiveSessionHost`, File System Access streaming + 250 MB Blob fallback, pure-TS incremental SHA-256 (`sha256.ts`), Service Worker app-shell cache |
+| **Ephemeral Signaling Server (Optional)** | `signaling/` | Optional SDP & 6-digit pairing metadata server (`0` file storage, `32 KB` JSON cap, 10m TTL, brute-force `429`) | Zero-dependency Node ESM (`node:http`, `node:crypto`), `/api/signal/*` endpoints |
+| **Shared Protocol Spec** | `docs/LOCAL_TRANSFER_PROTOCOL.md` | Protocol v1.0 contract (`/api/v1/*`) + WebRTC P2P pairing | Ephemeral 6-digit CSPRNG pairing, host Approve/Accept gate, `Range` download resume, chunked `X-Upload-Offset` uploads, SHA-256 verification |
 
 ---
 
@@ -54,8 +55,8 @@ npm run build   # Type-check + production bundle -> web/dist/
 
 ## 4. Platform Limitations & Honest Disclosures
 
-- **Browser TCP Listening Limitation:** Browsers cannot bind raw listening TCP/HTTP servers or advertise mDNS/NSD records on local Wi-Fi without cloud relays (prohibited by DropLink). When sending from a browser, the DropLink Android Receiver hosts the local Wi-Fi session (`Receive Files → Show Receive Code & QR`) and the browser uploads verified chunks directly over LAN.
-- **HTTPS Mixed Content:** When the independent web client is served over `https://` (`https://itsabuzzzz.github.io/Drop-link-/`), browsers block `fetch()` to `http://192.168.x.x`. The web UI detects this and offers a one-tap link directly to the Android host's local Wi-Fi HTTP page (`http://<ip>:<port>/?v=1&code=<code>`).
+- **Browser-to-Browser & Browser-to-Android Architecture:** Browsers cannot bind raw listening TCP/HTTP servers or advertise mDNS/NSD records. Between two browsers, DropLink uses **WebRTC DataChannels** paired via QR (`dlo1:` / `dlr1:`), same-browser `BroadcastChannel`, or an optional ephemeral `/api/signal/*` server that handles SDP metadata only and rejects all file/chunk fields (`0` cloud file storage). Between a browser and the Android APK, DropLink uses Protocol v1.0 HTTP over local Wi-Fi.
+- **HTTPS -> Local HTTP Direct Link:** When running on `https://` (`https://itsabuzzzz.github.io/Drop-link-/`), browsers block background `fetch()` calls to a plain `http://192.168.x.x` Android LAN host. When targeting an Android LAN IP, the Web UI navigates directly to the Android host's local HTTP endpoint (`http://<ip>:<port>/?v=1&code=<code>`) without orange warning cards.
 - **iPhone Safari:** Locking the phone or switching apps pauses active Safari transfers; browsers without `showSaveFilePicker` cap in-memory fallback downloads at 250 MB.
 - **Router AP / Client Isolation:** Guest or public Wi-Fi networks often block peer-to-peer LAN traffic (`Client Isolation`). Use a private home Wi-Fi or personal phone hotspot if devices cannot reach each other.
 

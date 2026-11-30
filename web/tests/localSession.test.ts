@@ -214,7 +214,19 @@ describe('Web app UI & routing structure guarantees', () => {
     const clearedOccurrences = mainTs.split('state.selectedFiles = [];').length - 1;
     expect(clearedOccurrences).toBeGreaterThanOrEqual(5);
 
-    // Mixed-content HTTPS->HTTP blocks auto-open the direct local Wi-Fi link
+    // Receive session auto-generation & single clean GET FILE button
+    expect(mainTs).toContain('WebRtcReceiveSessionHost');
+    expect(mainTs).toContain("'Receive Session Ready'");
+    expect(mainTs).toContain("id: 'getFileBtn'");
+    expect(mainTs).toContain("'GET FILE'");
+
+    // Orange Mixed-Content warning boxes and Open Sender/Receiver Local Page cards are completely removed
+    expect(mainTs).not.toContain('HTTPS Mixed-Content Browser Rule');
+    expect(mainTs).not.toContain('Open Sender Local Page');
+    expect(mainTs).not.toContain('Open Receiver Local Page');
+    expect(mainTs).not.toContain('renderMixedContentCard');
+
+    // Direct top-level local Wi-Fi URL helper remains intact for HTTPS -> Android LAN interoperability
     expect(mainTs).toContain('function openDirectLocalPage(');
     expect(mainTs).toContain("openDirectLocalPage(parsedEndpoint.target.baseUrl, 'receive')");
     expect(mainTs).toContain("openDirectLocalPage(parsedEndpoint.target.baseUrl, 'send')");
@@ -226,4 +238,5 @@ describe('Web app UI & routing structure guarantees', () => {
     expect(indexHtml).toContain("var mode = raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system';");
   });
 });
+
 

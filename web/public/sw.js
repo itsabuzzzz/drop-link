@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'droplink-shell-v8';
+const SHELL_CACHE = 'droplink-shell-v9';
 const SHELL_ASSETS = [
   './',
   './index.html',

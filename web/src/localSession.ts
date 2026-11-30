@@ -1,12 +1,23 @@
 import QRCode from 'qrcode';
+import {
+  DATA_CHANNEL_LABEL,
+  FileSystemWritableLike,
+  OpenWritableForFileFn,
+  P2PFileSavedPayload,
+  ReceivedManifestFile,
+  WebRtcFileSink,
+  buildQueuedFileManifest,
+  streamQueuedFilesOverDataChannel
+} from './p2pTransfer';
 import { PROTOCOL_VERSION, detectBrowserPlatform, isPrivateLanIpv4, sanitizeFileName } from './protocol';
-import { Sha256, sha256Hex } from './sha256';
+import { sha256Hex } from './sha256';
+import type { BroadcastChannelSignaling, HttpSignalingClient } from './signaling';
 import type { QueuedFileItem } from './transferState';
 
 export const SESSION_EXPIRY_MS = 10 * 60 * 1000;
 export const OFFER_TOKEN_PREFIX = 'dlo1:';
 export const ANSWER_TOKEN_PREFIX = 'dla1:';
-const P2P_CHUNK_BYTES = 64 * 1024;
+export const RECEIVE_TOKEN_PREFIX = 'dlr1:';
 
 export interface LocalNetworkDiscoveryResult {
   primaryIp: string | null;
@@ -23,6 +34,16 @@ export interface CompactOfferPayload {
   exp: number;
   hostIp?: string;
   senderName: string;
+  sdp: string;
+}
+
+export interface CompactReceiveOfferPayload {
+  v: 1;
+  t: 'r';
+  sid: string;
+  exp: number;
+  receiverName: string;
+  code?: string;
   sdp: string;
 }
 
@@ -50,6 +71,7 @@ export interface GeneratedSendSessionState {
   shareUrl: string;
   qrDataUrl: string;
   webrtcReady: boolean;
+  signalingStatus: string;
   peerName: string | null;
   peerPlatform: string | null;
   peerPendingApproval: boolean;
@@ -113,10 +135,7 @@ export function parseHostCandidatesFromSdp(sdpOrLines: string): {
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line) continue;
-    // Standard ICE candidate line: a=candidate:<foundation> <component> <protocol> <priority> <address> <port> typ host ...
-    // Wait: filter to typ host so server-reflexive/relay never count as local LAN IP
-    if (!/\btyp\s+host\b/i.test(line)) continue;
+    if (!line || !/\btyp\s+host\b/i.test(line)) continue;
     const match = line.match(
       /candidate:\S+\s+\d+\s+\S+\s+\d+\s+([^\s]+)\s+\d+\s+typ\s+host\b/i
     );
@@ -132,7 +151,7 @@ export function parseHostCandidatesFromSdp(sdpOrLines: string): {
   return { ips, mdnsHosts };
 }
 
-function readNavigatorConnectionLabel(): string {
+export function readNavigatorConnectionLabel(): string {
   if (typeof navigator === 'undefined') return 'Local Wi-Fi';
   const nav = navigator as Navigator & {
     connection?: { type?: string; effectiveType?: string };
@@ -307,7 +326,6 @@ export function extractTokenFromInput(rawInput: string, prefix: string, queryPar
   if (!trimmed) return null;
   if (trimmed.startsWith(prefix)) return trimmed;
 
-  // Check URL query or hash parameters: ?offer=..., #/receive?o=...
   try {
     const asUrl = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : null;
     if (asUrl) {
@@ -391,6 +409,29 @@ export function buildWebShareUrl(opts: {
   return `${cleanBase}#/receive?${params.toString()}`;
 }
 
+export function buildWebReceiveShareUrl(opts: {
+  originAndPath: string;
+  receiveToken?: string;
+  sessionId: string;
+  code?: string;
+  expiresAtMs: number;
+}): string {
+  const cleanBase = opts.originAndPath.split('#')[0].split('?')[0];
+  const params = new URLSearchParams({
+    v: '1',
+    mode: 'receive',
+    sid: opts.sessionId,
+    exp: String(Math.floor(opts.expiresAtMs))
+  });
+  if (opts.code && /^\d{6}$/.test(opts.code)) {
+    params.set('code', opts.code);
+  }
+  if (opts.receiveToken) {
+    params.set('r', opts.receiveToken);
+  }
+  return `${cleanBase}#/send?${params.toString()}`;
+}
+
 export function computeCodeProof(sessionId: string, sixDigitCode: string): string {
   return sha256Hex(new TextEncoder().encode(`droplink-v1:${sessionId.trim()}:${sixDigitCode.trim()}`));
 }
@@ -410,6 +451,12 @@ export class WebRtcSendSessionHost {
   private fileShaCache = new Map<string, string>();
   private cancelled = false;
   private paused = false;
+  private signalingClient: HttpSignalingClient | null = null;
+  private signalingHostToken = '';
+  private signalingPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private unregisterBroadcast: (() => void) | null = null;
+  private acceptedRemoteSdp = false;
+  private streamingStarted = false;
 
   constructor(
     initial: GeneratedSendSessionState,
@@ -425,11 +472,14 @@ export class WebRtcSendSessionHost {
     senderName: string;
     previousCode?: string;
     baseHref: string;
+    signalingClient?: HttpSignalingClient | null;
+    broadcastSignaling?: BroadcastChannelSignaling | null;
+    peerFactory?: () => RTCPeerConnection;
     events: SendSessionEvents;
   }): Promise<WebRtcSendSessionHost> {
-    const sessionId = generateSessionId();
-    const secretCode = generateSixDigitCode(opts.previousCode ?? '');
-    const expiresAtMs = Date.now() + SESSION_EXPIRY_MS;
+    let sessionId = generateSessionId();
+    let secretCode = generateSixDigitCode(opts.previousCode ?? '');
+    let expiresAtMs = Date.now() + SESSION_EXPIRY_MS;
 
     const net: LocalNetworkDiscoveryResult = {
       primaryIp: null,
@@ -445,10 +495,10 @@ export class WebRtcSendSessionHost {
     let webrtcReady = false;
     let offerToken = '';
 
-    if (typeof RTCPeerConnection !== 'undefined') {
+    if (opts.peerFactory || typeof RTCPeerConnection !== 'undefined') {
       try {
-        pc = new RTCPeerConnection({ iceServers: [] });
-        dc = pc.createDataChannel('droplink-files', { ordered: true });
+        pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection({ iceServers: [] });
+        dc = pc.createDataChannel(DATA_CHANNEL_LABEL, { ordered: true });
         dc.binaryType = 'arraybuffer';
 
         await new Promise<void>((resolve) => {
@@ -505,6 +555,7 @@ export class WebRtcSendSessionHost {
           if (!net.primaryIp) net.primaryIp = pickPreferredNetworkIp(net.allIps);
           if (!net.mdnsHost && fromOffer.mdnsHosts[0]) net.mdnsHost = fromOffer.mdnsHosts[0];
 
+          const compactedSdp = compactSdpForDataChannel(gatheredSdp);
           const offerPayload: CompactOfferPayload = {
             v: 1,
             t: 'o',
@@ -512,7 +563,7 @@ export class WebRtcSendSessionHost {
             exp: expiresAtMs,
             ...(net.primaryIp ? { hostIp: net.primaryIp } : {}),
             senderName: opts.senderName,
-            sdp: compactSdpForDataChannel(gatheredSdp)
+            sdp: compactedSdp
           };
           offerToken = await encodeCompactToken(OFFER_TOKEN_PREFIX, offerPayload);
           webrtcReady = true;
@@ -521,6 +572,28 @@ export class WebRtcSendSessionHost {
         pc?.close();
         pc = null;
         dc = null;
+      }
+    }
+
+    let signalingHostToken = '';
+    let signalingStatus = 'QR & Same-Browser Pairing Active';
+
+    if (opts.signalingClient && gatheredSdp) {
+      try {
+        const reg = await opts.signalingClient.createSession({
+          sessionId,
+          code: secretCode,
+          role: 'send',
+          hostName: opts.senderName,
+          sdp: compactSdpForDataChannel(gatheredSdp)
+        });
+        sessionId = reg.sessionId;
+        secretCode = reg.code;
+        expiresAtMs = reg.expiresAtMs;
+        signalingHostToken = reg.hostToken;
+        signalingStatus = 'Signaling Connected · 1-Scan or 6-Digit Code Ready';
+      } catch {
+        signalingStatus = 'Direct QR & Same-Browser Pairing Active';
       }
     }
 
@@ -577,6 +650,7 @@ export class WebRtcSendSessionHost {
         shareUrl,
         qrDataUrl,
         webrtcReady,
+        signalingStatus,
         peerName: null,
         peerPlatform: null,
         peerPendingApproval: false,
@@ -588,8 +662,77 @@ export class WebRtcSendSessionHost {
     );
     host.pc = pc;
     host.dc = dc;
+    host.signalingClient = opts.signalingClient ?? null;
+    host.signalingHostToken = signalingHostToken;
     host.wireDataChannel();
+
+    if (opts.broadcastSignaling && gatheredSdp) {
+      host.unregisterBroadcast = opts.broadcastSignaling.registerHost({
+        sessionId,
+        code: secretCode,
+        role: 'send',
+        hostName: opts.senderName,
+        hostSdp: compactSdpForDataChannel(gatheredSdp),
+        hostCandidates: [],
+        expiresAtMs,
+        onPeerJoin: async (peer) => {
+          host.state.peerName = peer.peerName;
+          host.state.peerPlatform = peer.peerPlatform;
+          if (peer.sdp && !host.acceptedRemoteSdp) {
+            await host.applyRemoteAnswerSdp(peer.sdp, peer.peerName, peer.peerPlatform);
+          }
+          return { status: 'paired' };
+        }
+      });
+    }
+
+    if (host.signalingClient && host.signalingHostToken) {
+      host.startSignalingPoll();
+    }
+
     return host;
+  }
+
+  private startSignalingPoll(): void {
+    const tick = async () => {
+      if (this.cancelled || !this.signalingClient || !this.signalingHostToken) return;
+      if (Date.now() > this.state.expiresAtMs) return;
+      try {
+        const poll = await this.signalingClient.pollHostState(
+          this.state.sessionId,
+          this.signalingHostToken
+        );
+        if (poll.peer) {
+          this.state.peerName = poll.peer.peerName;
+          this.state.peerPlatform = poll.peer.peerPlatform;
+          if (poll.peer.sdp && !this.acceptedRemoteSdp) {
+            await this.applyRemoteAnswerSdp(
+              poll.peer.sdp,
+              poll.peer.peerName,
+              poll.peer.peerPlatform
+            );
+            return;
+          }
+          this.events.onUpdate();
+        }
+      } catch {
+        // Keep polling gracefully while session is live
+      }
+      if (!this.cancelled && !this.acceptedRemoteSdp) {
+        this.signalingPollTimer = setTimeout(tick, 900);
+      }
+    };
+    this.signalingPollTimer = setTimeout(tick, 650);
+  }
+
+  private async applyRemoteAnswerSdp(sdp: string, peerName: string, peerPlatform: string): Promise<void> {
+    if (!this.pc || this.acceptedRemoteSdp) return;
+    this.acceptedRemoteSdp = true;
+    this.state.peerName = String(peerName || 'Browser Receiver').slice(0, 48);
+    this.state.peerPlatform = String(peerPlatform || 'Web Browser').slice(0, 32);
+    await this.pc.setRemoteDescription({ type: 'answer', sdp });
+    this.state.peerPendingApproval = true;
+    this.events.onUpdate();
   }
 
   private wireDataChannel(): void {
@@ -620,7 +763,9 @@ export class WebRtcSendSessionHost {
           }
           this.state.peerName = String(msg.peerName || 'Browser Peer').slice(0, 48);
           this.state.peerPlatform = String(msg.peerPlatform || 'Web Browser').slice(0, 32);
-          this.state.peerPendingApproval = true;
+          if (!this.state.peerApproved) {
+            this.state.peerPendingApproval = true;
+          }
           this.dc?.send(JSON.stringify({ type: 'auth-ok', sid: this.state.sessionId }));
           this.events.onUpdate();
         } else if (msg.type === 'accept') {
@@ -676,45 +821,18 @@ export class WebRtcSendSessionHost {
       throw new Error('Receiver submitted an incorrect 6-digit code.');
     }
 
-    this.state.peerName = String(answer.peerName || 'Browser Receiver').slice(0, 48);
-    this.state.peerPlatform = String(answer.peerPlatform || 'Web Browser').slice(0, 32);
-    await this.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-    this.state.peerPendingApproval = true;
-    this.events.onUpdate();
+    await this.applyRemoteAnswerSdp(answer.sdp, answer.peerName, answer.peerPlatform);
   }
 
   async approvePeer(): Promise<void> {
     if (!this.dc || this.dc.readyState !== 'open') {
       throw new Error('Waiting for peer local Wi-Fi DataChannel to finish connecting…');
     }
+    if (this.state.peerApproved) return;
     this.state.peerPendingApproval = false;
     this.state.peerApproved = true;
 
-    const manifests = [];
-    for (let i = 0; i < this.files.length; i += 1) {
-      const item = this.files[i];
-      let sha = this.fileShaCache.get(item.id);
-      if (!sha) {
-        const hasher = new Sha256();
-        let off = 0;
-        while (off < item.file.size) {
-          const slice = item.file.slice(off, Math.min(item.file.size, off + 256 * 1024));
-          hasher.update(new Uint8Array(await slice.arrayBuffer()));
-          off += slice.size;
-        }
-        sha = hasher.digestHex();
-        this.fileShaCache.set(item.id, sha);
-      }
-      manifests.push({
-        index: i,
-        name: item.safeName,
-        sizeBytes: item.file.size,
-        mimeType: item.mimeType,
-        extension: item.extension,
-        sha256: sha
-      });
-    }
-
+    const manifests = await buildQueuedFileManifest(this.files, this.fileShaCache);
     this.dc.send(JSON.stringify({ type: 'manifest', protocolVersion: PROTOCOL_VERSION, files: manifests }));
     this.events.onUpdate();
   }
@@ -733,75 +851,32 @@ export class WebRtcSendSessionHost {
   }
 
   private async streamAllFiles(): Promise<void> {
-    if (!this.dc || this.dc.readyState !== 'open') return;
-    const totalBytes = this.files.reduce((sum, f) => sum + f.file.size, 0);
-    let bytesSentTotal = 0;
-    const startedAt = Date.now();
-    this.dc.bufferedAmountLowThreshold = 256 * 1024;
-
-    try {
-      for (let i = 0; i < this.files.length; i += 1) {
-        const item = this.files[i];
-        const sha = this.fileShaCache.get(item.id) ?? '';
-        this.dc.send(
-          JSON.stringify({
-            type: 'file-start',
-            index: i,
-            name: item.safeName,
-            sizeBytes: item.file.size,
-            mimeType: item.mimeType,
-            sha256: sha
-          })
-        );
-
-        let offset = 0;
-        while (offset < item.file.size) {
-          if (this.cancelled) throw new Error('Transfer cancelled.');
-          while (this.paused) {
-            await new Promise((r) => setTimeout(r, 200));
-            if (this.cancelled) throw new Error('Transfer cancelled.');
-          }
-          while (this.dc && this.dc.bufferedAmount > 1024 * 1024) {
-            await new Promise<void>((resolve) => {
-              if (!this.dc) return resolve();
-              const onLow = () => {
-                this.dc?.removeEventListener('bufferedamountlow', onLow);
-                resolve();
-              };
-              this.dc.addEventListener('bufferedamountlow', onLow, { once: true });
-              setTimeout(resolve, 150);
-            });
-          }
-
-          const end = Math.min(item.file.size, offset + P2P_CHUNK_BYTES);
-          const buf = await item.file.slice(offset, end).arrayBuffer();
-          this.dc.send(buf);
-          offset = end;
-          const aggregate = bytesSentTotal + offset;
-          const pct = totalBytes > 0 ? Math.min(100, Math.round((aggregate / totalBytes) * 100)) : 100;
-          const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
-          const speed = Math.round(aggregate / elapsed);
-          this.events.onProgress(pct, `Sending ${item.safeName}`, `${aggregate} / ${totalBytes} (${speed} B/s)`);
-        }
-
-        this.dc.send(JSON.stringify({ type: 'file-end', index: i, sha256: sha }));
-        bytesSentTotal += item.file.size;
-      }
-
-      this.dc.send(JSON.stringify({ type: 'batch-complete' }));
-      const firstSha = this.fileShaCache.get(this.files[0]?.id ?? '') ?? '';
-      this.events.onCompleted(
-        this.files.map((f) => f.safeName),
-        totalBytes,
-        firstSha
-      );
-    } catch (err) {
-      this.events.onError(err instanceof Error ? err.message : 'Local WebRTC transfer failed.');
-    }
+    if (this.streamingStarted || !this.dc || this.dc.readyState !== 'open') return;
+    this.streamingStarted = true;
+    await streamQueuedFilesOverDataChannel({
+      dc: this.dc,
+      files: this.files,
+      fileShaCache: this.fileShaCache,
+      isCancelled: () => this.cancelled,
+      isPaused: () => this.paused,
+      onProgress: this.events.onProgress,
+      onCompleted: this.events.onCompleted,
+      onError: this.events.onError
+    });
   }
 
   close(): void {
     this.cancelled = true;
+    if (this.signalingPollTimer !== null) {
+      clearTimeout(this.signalingPollTimer);
+      this.signalingPollTimer = null;
+    }
+    this.unregisterBroadcast?.();
+    this.unregisterBroadcast = null;
+    if (this.signalingClient && this.signalingHostToken) {
+      void this.signalingClient.deleteSession(this.state.sessionId, this.signalingHostToken);
+      this.signalingHostToken = '';
+    }
     try {
       this.dc?.close();
     } catch {
@@ -818,9 +893,9 @@ export class WebRtcSendSessionHost {
 }
 
 export interface WebRtcReceiveEvents {
-  onManifest: (senderName: string, files: Array<{ index: number; name: string; sizeBytes: number; mimeType: string; sha256: string }>) => void;
+  onManifest: (senderName: string, files: ReceivedManifestFile[]) => void;
   onProgress: (pct: number, label: string, bytesDone: number, totalBytes: number, speedBps: number) => void;
-  onFileSaved: (name: string, sizeBytes: number, mimeType: string, sha256: string, blob: Blob) => void;
+  onFileSaved: (saved: P2PFileSavedPayload) => void;
   onCompleted: () => void;
   onError: (msg: string) => void;
 }
@@ -828,27 +903,124 @@ export interface WebRtcReceiveEvents {
 export class WebRtcReceivePeer {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private sink: WebRtcFileSink;
   public answerToken = '';
   public answerQrDataUrl = '';
   public senderName = 'Web Peer';
   public sessionId = '';
   public senderHostIp: string | null = null;
 
-  private activeFiles: Array<{ index: number; name: string; sizeBytes: number; mimeType: string; sha256: string }> = [];
-  private currentFileIndex = -1;
-  private currentChunks: Uint8Array[] = [];
-  private currentHasher: Sha256 | null = null;
-  private currentReceived = 0;
-  private totalBatchBytes = 0;
-  private batchCompletedBytes = 0;
-  private startedAt = 0;
+  constructor(
+    private readonly events: WebRtcReceiveEvents,
+    openWriter?: OpenWritableForFileFn
+  ) {
+    this.sink = new WebRtcFileSink(
+      {
+        onProgress: events.onProgress,
+        onFileSaved: events.onFileSaved,
+        onCompleted: events.onCompleted,
+        onError: (msg) => {
+          events.onError(msg);
+          this.close();
+        }
+      },
+      openWriter
+    );
+  }
 
-  constructor(private readonly events: WebRtcReceiveEvents) {}
+  setPreopenedWriter(fileIndex: number, writer: FileSystemWritableLike): void {
+    this.sink.setPreopenedWriter(fileIndex, writer);
+  }
+
+  async connectViaSignaling(opts: {
+    sixDigitCode: string;
+    peerName: string;
+    signalingClient?: HttpSignalingClient | null;
+    broadcastSignaling?: BroadcastChannelSignaling | null;
+    peerFactory?: () => RTCPeerConnection;
+  }): Promise<{ sessionId: string; senderName: string; via: 'http' | 'broadcast' }> {
+    const cleanCode = opts.sixDigitCode.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new Error('Enter the 6-digit code displayed on the sender device.');
+    }
+
+    let joined = null;
+    if (opts.signalingClient) {
+      joined = await opts.signalingClient.joinSession({
+        code: cleanCode,
+        peerName: opts.peerName,
+        peerPlatform: detectBrowserPlatform()
+      });
+    } else if (opts.broadcastSignaling?.isAvailable()) {
+      joined = await opts.broadcastSignaling.joinByCode({
+        code: cleanCode,
+        peerName: opts.peerName,
+        peerPlatform: detectBrowserPlatform()
+      });
+    } else {
+      throw new Error('No signaling channel available. Scan the sender QR code or configure a signaling server.');
+    }
+
+    if (Date.now() > joined.expiresAtMs) {
+      throw new Error('This transfer session expired after 10 minutes.');
+    }
+
+    this.sessionId = joined.sessionId;
+    this.senderName = sanitizeFileName(joined.hostName || 'Web Peer');
+
+    if (!opts.peerFactory && typeof RTCPeerConnection === 'undefined') {
+      throw new Error('Direct WebRTC pairing requires a modern browser.');
+    }
+
+    const pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection({ iceServers: [] });
+    this.pc = pc;
+    pc.ondatachannel = (evt) => {
+      this.dc = evt.channel;
+      this.dc.binaryType = 'arraybuffer';
+      this.wireChannel(cleanCode, opts.peerName);
+    };
+
+    await pc.setRemoteDescription({ type: 'offer', sdp: joined.hostSdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const timer = setTimeout(finish, 900);
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate === null) {
+          clearTimeout(timer);
+          finish();
+        }
+      };
+    });
+
+    const answerSdp = compactSdpForDataChannel(pc.localDescription?.sdp ?? answer.sdp ?? '');
+    if (joined.source === 'http' && opts.signalingClient) {
+      await opts.signalingClient.submitCandidates(joined.sessionId, joined.peerToken, {
+        sdp: answerSdp
+      });
+    } else if (joined.source === 'broadcast' && opts.broadcastSignaling) {
+      opts.broadcastSignaling.submitPeerSdp(joined.sessionId, answerSdp, joined.peerId);
+    }
+
+    return {
+      sessionId: joined.sessionId,
+      senderName: this.senderName,
+      via: joined.source
+    };
+  }
 
   async acceptOfferAndCreateReply(opts: {
     offerToken: string;
     sixDigitCode: string;
     peerName: string;
+    peerFactory?: () => RTCPeerConnection;
   }): Promise<{ answerToken: string; answerQrDataUrl: string; hostIp: string | null; senderName: string }> {
     const cleanCode = opts.sixDigitCode.trim();
     if (!/^\d{6}$/.test(cleanCode)) {
@@ -862,7 +1034,7 @@ export class WebRtcReceivePeer {
     if (Date.now() > offer.exp) {
       throw new Error('This transfer session expired after 10 minutes.');
     }
-    if (typeof RTCPeerConnection === 'undefined') {
+    if (!opts.peerFactory && typeof RTCPeerConnection === 'undefined') {
       throw new Error('Direct WebRTC pairing requires a modern browser.');
     }
 
@@ -870,7 +1042,7 @@ export class WebRtcReceivePeer {
     this.senderName = sanitizeFileName(offer.senderName || 'Web Peer');
     this.senderHostIp = offer.hostIp ?? null;
 
-    const pc = new RTCPeerConnection({ iceServers: [] });
+    const pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection({ iceServers: [] });
     this.pc = pc;
     pc.ondatachannel = (evt) => {
       this.dc = evt.channel;
@@ -906,7 +1078,7 @@ export class WebRtcReceivePeer {
       codeProof: computeCodeProof(offer.sid, cleanCode),
       peerName: opts.peerName,
       peerPlatform: detectBrowserPlatform(),
-      sdp: pc.localDescription?.sdp ?? answer.sdp ?? ''
+      sdp: compactSdpForDataChannel(pc.localDescription?.sdp ?? answer.sdp ?? '')
     };
     this.answerToken = await encodeCompactToken(ANSWER_TOKEN_PREFIX, answerPayload);
     this.answerQrDataUrl = await generateQrDataUrl(this.answerToken);
@@ -936,8 +1108,11 @@ export class WebRtcReceivePeer {
           const msg = JSON.parse(ev.data) as {
             type?: string;
             error?: string;
-            files?: Array<{ index: number; name: string; sizeBytes: number; mimeType: string; sha256: string }>;
+            files?: ReceivedManifestFile[];
             index?: number;
+            name?: string;
+            sizeBytes?: number;
+            mimeType?: string;
             sha256?: string;
           };
           if (msg.type === 'auth-error') {
@@ -947,34 +1122,20 @@ export class WebRtcReceivePeer {
             this.events.onError(`${this.senderName} declined your connection.`);
             this.close();
           } else if (msg.type === 'manifest' && Array.isArray(msg.files)) {
-            this.activeFiles = msg.files;
-            this.totalBatchBytes = msg.files.reduce((s, f) => s + f.sizeBytes, 0);
-            this.batchCompletedBytes = 0;
+            this.sink.setManifest(msg.files);
             this.events.onManifest(this.senderName, msg.files);
           } else if (msg.type === 'file-start' && typeof msg.index === 'number') {
-            if (this.startedAt === 0) this.startedAt = Date.now();
-            this.currentFileIndex = msg.index;
-            this.currentChunks = [];
-            this.currentHasher = new Sha256();
-            this.currentReceived = 0;
+            this.sink.enqueueStart(msg.index, {
+              index: msg.index,
+              name: msg.name,
+              sizeBytes: msg.sizeBytes,
+              mimeType: msg.mimeType,
+              sha256: msg.sha256
+            });
           } else if (msg.type === 'file-end' && typeof msg.index === 'number') {
-            const meta = this.activeFiles[this.currentFileIndex];
-            if (meta && this.currentHasher) {
-              const digest = this.currentHasher.digestHex().toLowerCase();
-              const target = (meta.sha256 || msg.sha256 || '').toLowerCase();
-              if (target && digest !== target) {
-                this.events.onError(`SHA-256 checksum mismatch for ${meta.name}`);
-                this.close();
-                return;
-              }
-              const blob = new Blob(this.currentChunks as BlobPart[], {
-                type: meta.mimeType || 'application/octet-stream'
-              });
-              this.batchCompletedBytes += meta.sizeBytes;
-              this.events.onFileSaved(meta.name, meta.sizeBytes, meta.mimeType, digest, blob);
-            }
+            this.sink.enqueueEnd(msg.index, msg.sha256);
           } else if (msg.type === 'batch-complete') {
-            this.events.onCompleted();
+            this.sink.enqueueBatchComplete();
           }
         } catch {
           // Ignore malformed JSON control
@@ -982,18 +1143,8 @@ export class WebRtcReceivePeer {
         return;
       }
 
-      if (ev.data instanceof ArrayBuffer && this.currentHasher && this.currentFileIndex >= 0) {
-        const chunk = new Uint8Array(ev.data);
-        this.currentHasher.update(chunk);
-        this.currentChunks.push(chunk);
-        this.currentReceived += chunk.byteLength;
-        const done = this.batchCompletedBytes + this.currentReceived;
-        const pct =
-          this.totalBatchBytes > 0 ? Math.min(100, Math.round((done / this.totalBatchBytes) * 100)) : 100;
-        const elapsed = Math.max(0.2, (Date.now() - this.startedAt) / 1000);
-        const speed = Math.round(done / elapsed);
-        const meta = this.activeFiles[this.currentFileIndex];
-        this.events.onProgress(pct, `Receiving ${meta?.name ?? 'file'}`, done, this.totalBatchBytes, speed);
+      if (ev.data instanceof ArrayBuffer || ev.data instanceof Uint8Array) {
+        this.sink.enqueueChunk(ev.data);
       }
     };
   }
@@ -1029,6 +1180,7 @@ export class WebRtcReceivePeer {
   }
 
   close(): void {
+    void this.sink.abortCurrentWriters();
     try {
       this.dc?.close();
     } catch {

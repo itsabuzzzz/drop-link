@@ -1,6 +1,6 @@
 # DropLink Independent Web Client Deployment Guide
 
-The `web/` directory is a standalone Vite + TypeScript Progressive Web App (PWA) compatible with **DropLink Local Transfer Protocol v1.0** (`/api/v1/*`). It contains **zero cloud file storage, signaling servers, or TURN relays**.
+The `web/` directory is a standalone Vite + TypeScript Progressive Web App (PWA) supporting both **Browser-to-Browser WebRTC DataChannel transfers** and **Browser-to-Android Protocol v1.0 (`/api/v1/*`) transfers** with **zero cloud file storage**.
 
 ## 1. Local Development, Testing & Production Build
 
@@ -9,9 +9,14 @@ Requires **Node.js 20+** (verified on Node `v22.23.4`):
 ```bash
 cd web
 npm ci
-npm test        # Runs Vitest suite (SHA-256, LAN checks, URL parser, Range resume, client verification)
+npm test        # Runs Vitest suite (protocol, localSession, signalingAndTwoWay E2E tests)
 npm run build   # Runs tsc --noEmit + Vite production build into web/dist/
 npm run preview # Previews the built bundle locally
+```
+
+Optional cross-device ephemeral signaling server (for 6-digit code pairing between separate browsers without scanning both Reply QRs):
+```bash
+node signaling/server.mjs   # Listens on PORT || 8787 (/api/signal/*, metadata-only, zero file storage)
 ```
 
 ## 2. GitHub Pages Deployment (Default Configured Base `/Drop-link-/`)
@@ -42,18 +47,16 @@ VITE_BASE_PATH=/ npm run build
   - `X-Content-Type-Options: nosniff`
   - `Referrer-Policy: no-referrer`
 
-## 4. Important Browser & Mixed-Content Limitations
+## 4. Browser Pairing & Streaming Architecture
 
-1. **HTTPS -> Local HTTP Mixed Content (GitHub Pages / Cloudflare / Netlify):**
-   When users open the public HTTPS site, modern browsers (especially iPhone Safari and Chromium) block background `fetch()` calls from `https://` to a plain `http://192.168.x.x:53318` Android host.
-   - **Built-in behavior:** DropLink's web client detects this immediately and provides a one-tap **"Open Sender Local Page"** or **"Open Receiver Local Page"** button (`http://<lan-ip>:<port>/?v=1&code=<code>`), opening the Android host's local Wi-Fi portal directly with 100% local traffic.
-2. **Sending & Receiving Architecture:**
-   Web browsers cannot open listening TCP/HTTP servers or advertise mDNS/NSD records on local Wi-Fi without cloud relays (prohibited by DropLink). Therefore:
-   - **Web Receive:** Connects to an Android Sender (`mode=send`) and streams verified files directly over Wi-Fi.
-   - **Web Send:** Connects to an Android Receiver hosting a receive session (`mode=receive` via **Receive Files → Show Receive Code & QR**) and streams 256 KB SHA-256-verified chunks directly over Wi-Fi.
+1. **Browser-to-Browser (Two-Way Send & Receive via WebRTC DataChannels):**
+   - **Send (`#/send`):** Generates a Send QR (`dlo1:...`), fresh 6-digit code, and live LAN IP metadata (when visible to the browser). Receiver connects via QR scan, same-browser `BroadcastChannel`, or optional HTTP signaling server (`Settings → Cross-Device Signaling`).
+   - **Receive (`#/receive`):** Automatically creates a Receive Session (`dlr1:...`, Large QR, unique 6-digit Receive Code, honest Session ID/URL with zero fabricated IP:Port) plus a single prominent **`GET FILE`** action and Sender QR/code connect card.
+2. **Browser-to-Android LAN Interoperability (HTTPS -> HTTP):**
+   - When connecting from `https://itsabuzzzz.github.io/Drop-link-/` to an Android LAN IP (`http://192.168.x.x:53318`), background `fetch()` is blocked by browser Mixed Content policy, so DropLink navigates directly to the Android host's local HTTP URL without showing warning cards.
 3. **iPhone Safari & Memory Fallback:**
    - Locking the iPhone screen or switching apps pauses active Safari transfers. Keep the tab open until completion appears.
-   - Browsers without File System Access streaming (`showSaveFilePicker`) buffer downloaded bytes cleanly up to a **250 MB** limit before saving. Larger multi-GB transfers should use the native Android app or desktop Chrome/Edge.
+   - When `showSaveFilePicker` / `showDirectoryPicker` are available (Desktop Chrome/Edge), received files stream directly to disk (`WebRtcFileSink`) with minimal RAM usage. Browsers without File System Access enforce a clean **250 MB** in-memory fallback limit.
 
 ## 5. Support
 
