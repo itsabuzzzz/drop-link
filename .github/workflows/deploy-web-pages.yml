@@ -13,8 +13,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: droplink-pages-deploy
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -47,7 +47,7 @@ jobs:
 
       - name: Build web application
         env:
-          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path || format('/{0}/', github.event.repository.name) }}
+          VITE_BASE_PATH: /Drop-link-/
         run: npm run build
 
       - name: Verify production output
@@ -57,13 +57,21 @@ jobs:
           test -f dist/.nojekyll
           test -f dist/sw.js
           test -f dist/manifest.webmanifest
+          test -d dist/assets
+          ls dist/assets/index-*.js >/dev/null
+          ls dist/assets/index-*.css >/dev/null
           test -f dist/droplink-logo.svg
           test -f dist/droplink-logo.png
           test -f dist/droplink-logo-192.png
           test -f dist/favicon-32.png
+          test -f dist/favicon-64.png
           test -f dist/apple-touch-icon.png
+          test -f dist/icon-192.png
+          test -f dist/icon-512.png
+          test -f dist/fonts/plus_jakarta_sans.ttf
+          test -f dist/fonts/jetbrains_mono.ttf
           grep -q "DropLink" dist/index.html
-          grep -q "assets/index-" dist/index.html
+          grep -q "/Drop-link-/assets/index-" dist/index.html
           ! grep -q "/src/main.ts" dist/index.html
 
       - name: Upload GitHub Pages artifact

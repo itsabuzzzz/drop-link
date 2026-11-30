@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'droplink-shell-v5';
+const SHELL_CACHE = 'droplink-shell-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -20,7 +20,11 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then((cache) =>
+        Promise.allSettled(
+          SHELL_ASSETS.map((asset) => cache.add(new Request(asset, { cache: 'reload' })))
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
