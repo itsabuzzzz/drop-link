@@ -636,21 +636,44 @@ async function runConnectionCheck(expectedMode?: 'send' | 'receive'): Promise<vo
     state.sessionExpiresAtMs = null;
     state.errorMsg = res.message;
   } else if (res.state === 'blocked') {
+    if (expectedMode) {
+      const directUrl = openDirectLocalPage(parsed.target.baseUrl, expectedMode);
+      state.infoMsg = `Opened direct local Wi-Fi link: ${directUrl}`;
+    }
     state.errorMsg = res.message;
   }
 
   render();
 }
 
-function renderMixedContentCard(targetBaseUrl: string, mode: 'send' | 'receive'): HTMLElement | null {
-  const mixed = detectMixedContentRestriction(window.location.protocol, targetBaseUrl);
-  if (!mixed.blocked) return null;
-
+function buildDirectLocalUrl(targetBaseUrl: string, mode: 'send' | 'receive'): string {
   const trimmedCode = state.codeInput.trim();
   const params = new URLSearchParams({ v: '1' });
   if (/^\d{6}$/.test(trimmedCode)) params.set('code', trimmedCode);
   if (mode === 'receive') params.set('mode', 'receive');
-  const directUrl = `${targetBaseUrl}/?${params.toString()}`;
+  return `${targetBaseUrl}/?${params.toString()}`;
+}
+
+function openDirectLocalPage(targetBaseUrl: string, mode: 'send' | 'receive'): string {
+  const directUrl = buildDirectLocalUrl(targetBaseUrl, mode);
+  try {
+    const opened = window.open(directUrl, '_blank', 'noopener,noreferrer');
+    if (!opened && typeof window.location?.assign === 'function') {
+      window.location.assign(directUrl);
+    }
+  } catch {
+    if (typeof window.location?.assign === 'function') {
+      window.location.assign(directUrl);
+    }
+  }
+  return directUrl;
+}
+
+function renderMixedContentCard(targetBaseUrl: string, mode: 'send' | 'receive'): HTMLElement | null {
+  const mixed = detectMixedContentRestriction(window.location.protocol, targetBaseUrl);
+  if (!mixed.blocked) return null;
+
+  const directUrl = buildDirectLocalUrl(targetBaseUrl, mode);
   const actionLabel = mode === 'receive' ? 'Open Receiver Local Page' : 'Open Sender Local Page';
 
   return el(
@@ -1046,6 +1069,7 @@ async function handleCreateWebSendSession(): Promise<void> {
             timestampMs: Date.now(),
             verified: true
           });
+          state.selectedFiles = [];
           render();
         },
         onError: (msg) => {
@@ -1352,8 +1376,10 @@ async function handleSendConnectAndUpload(): Promise<void> {
   state.localNetMessage = probe.message;
 
   if (probe.state === 'blocked') {
+    const directUrl = openDirectLocalPage(parsedEndpoint.target.baseUrl, 'receive');
+    state.infoMsg = `Opening receiver direct local Wi-Fi link: ${directUrl}`;
     state.errorMsg =
-      'HTTPS browser rule blocks direct local Wi-Fi fetches. Tap "Open Receiver Local Page" below on the same Wi-Fi.';
+      'HTTPS browser rule blocks direct local Wi-Fi fetches. Opened the receiver direct local page (or tap "Open Receiver Local Page" below on the same Wi-Fi).';
     render();
     return;
   }
@@ -1522,6 +1548,7 @@ async function executeApprovedUpload(): Promise<void> {
       timestampMs: Date.now(),
       verified: state.uploadResults.every((r) => r.verified)
     });
+    state.selectedFiles = [];
     void notifyTransferEvent(
       'DropLink Send Complete',
       `Sent ${state.uploadResults.length} verified file(s) to ${state.senderName}.`
@@ -1820,7 +1847,7 @@ function renderSendScreen(): HTMLElement {
     const rem = getRemainingSessionSec();
     const pairCard = el('section', { id: 'sendSessionReadyCard', className: 'glass-card elevated col-gap-12' });
 
-    if (state.creatingSendSession || !activeHost) {
+    if (state.creatingSendSession) {
       pairCard.append(
         el(
           'div',
@@ -1835,6 +1862,28 @@ function renderSendScreen(): HTMLElement {
               { className: 'body-medium' },
               'Generating pairing QR code, fresh 6-digit code & detecting local Wi-Fi IP.'
             )
+          )
+        )
+      );
+    } else if (!activeHost) {
+      pairCard.append(
+        el(
+          'div',
+          { className: 'col-gap-12' },
+          el('h2', { className: 'card-title' }, 'QR & Transfer Session Needed'),
+          el(
+            'p',
+            { className: 'body-medium' },
+            state.errorMsg || 'Could not generate pairing QR & 6-digit code yet. Tap below to generate now.'
+          ),
+          el(
+            'button',
+            {
+              id: 'retryGenerateQrBtn',
+              className: 'm3-btn m3-btn-filled full',
+              onClick: () => void handleCreateWebSendSession()
+            },
+            'Generate QR & 6-Digit Code'
           )
         )
       );
@@ -2414,8 +2463,10 @@ async function handleReceiveConnect(): Promise<void> {
   state.localNetMessage = probe.message;
 
   if (probe.state === 'blocked') {
+    const directUrl = openDirectLocalPage(parsedEndpoint.target.baseUrl, 'send');
+    state.infoMsg = `Opening sender direct local Wi-Fi link: ${directUrl}`;
     state.errorMsg =
-      'HTTPS browser rule blocks direct local Wi-Fi fetches. Tap "Open Sender Local Page" below on the same Wi-Fi.';
+      'HTTPS browser rule blocks direct local Wi-Fi fetches. Opened the sender direct local page (or tap "Open Sender Local Page" below on the same Wi-Fi).';
     render();
     return;
   }

@@ -5,6 +5,7 @@ import {
   CompactOfferPayload,
   OFFER_TOKEN_PREFIX,
   buildWebShareUrl,
+  compactSdpForDataChannel,
   computeCodeProof,
   decodeCompactToken,
   encodeCompactToken,
@@ -95,9 +96,11 @@ describe('Send session QR, 6-digit code, and live network IP detection', () => {
       offerToken,
       sessionId: sid,
       hostIp: '192.168.1.44',
+      code,
       expiresAtMs: exp
     });
     expect(shareUrl.startsWith('https://itsabuzzzz.github.io/Drop-link-/#/receive?')).toBe(true);
+    expect(shareUrl).toContain(`code=${code}`);
     expect(extractTokenFromInput(shareUrl, OFFER_TOKEN_PREFIX, 'o')).toBe(offerToken);
 
     const answer: CompactAnswerPayload = {
@@ -116,6 +119,60 @@ describe('Send session QR, 6-digit code, and live network IP detection', () => {
     expect(decodedAnswer).toEqual(answer);
     expect(decodedAnswer?.codeProof).toBe(computeCodeProof(sid, code));
     expect(decodedAnswer?.codeProof).not.toBe(computeCodeProof(sid, '000000'));
+  });
+
+  it('compacts verbose multi-candidate DataChannel SDP and generates QR without payload overflow', async () => {
+    const verboseSdp = [
+      'v=0',
+      'o=- 987654321 2 IN IP4 127.0.0.1',
+      's=-',
+      't=0 0',
+      'a=group:BUNDLE 0',
+      'a=extmap-allow-mixed',
+      'a=msid-semantic: WMS',
+      'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+      'c=IN IP4 0.0.0.0',
+      'a=ice-ufrag:ufragTest123',
+      'a=ice-pwd:superLongRandomIcePassword1234567890',
+      'a=ice-options:trickle renomination',
+      'a=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+      'a=setup:actpass',
+      'a=mid:0',
+      'a=rtpmap:111 opus/48000/2',
+      'a=fmtp:111 minptime=10;useinbandfec=1',
+      'a=sctp-port:5000',
+      'a=max-message-size:262144',
+      'a=candidate:1 1 udp 2122260223 192.168.1.44 54321 typ host generation 0',
+      'a=candidate:2 1 tcp 1518280447 192.168.1.44 9 typ host tcptype active generation 0',
+      'a=candidate:3 1 udp 2122194687 10.0.0.12 54322 typ host generation 0',
+      'a=end-of-candidates'
+    ].join('\r\n');
+
+    const compacted = compactSdpForDataChannel(verboseSdp);
+    expect(compacted.length).toBeLessThan(verboseSdp.length);
+    expect(compacted).toContain('a=ice-ufrag:ufragTest123');
+    expect(compacted).toContain('a=sctp-port:5000');
+    expect(compacted).toContain('a=candidate:1 1 udp 2122260223 192.168.1.44 54321 typ host');
+    expect(compacted).not.toContain('a=rtpmap:111');
+
+    const token = await encodeCompactToken(OFFER_TOKEN_PREFIX, {
+      v: 1,
+      t: 'o',
+      sid: 'sid_test_1',
+      exp: Date.now() + 600_000,
+      hostIp: '192.168.1.44',
+      senderName: 'Browser Sender',
+      sdp: compacted
+    });
+    const shareUrl = buildWebShareUrl({
+      originAndPath: 'https://itsabuzzzz.github.io/Drop-link-/',
+      offerToken: token,
+      sessionId: 'sid_test_1',
+      hostIp: '192.168.1.44',
+      expiresAtMs: Date.now() + 600_000
+    });
+    const qrDataUrl = await generateQrDataUrl(shareUrl);
+    expect(qrDataUrl.startsWith('data:image/png;base64,')).toBe(true);
   });
 
   it('generates real distinct PNG QR data URLs for session URLs', async () => {
@@ -149,6 +206,19 @@ describe('Web app UI & routing structure guarantees', () => {
     expect(mainTs).toContain('`Network IP · ${activeHost.networkLabel}`');
     expect(mainTs).toContain("'New Code & Refresh Network IP'");
 
+    // Retry fallback replaces endless spinner when !activeHost
+    expect(mainTs).toContain("id: 'retryGenerateQrBtn'");
+    expect(mainTs).not.toContain('if (state.creatingSendSession || !activeHost)');
+
+    // 100% completion auto-clears selectedFiles after recording history (both WebRTC & LAN flows)
+    const clearedOccurrences = mainTs.split('state.selectedFiles = [];').length - 1;
+    expect(clearedOccurrences).toBeGreaterThanOrEqual(5);
+
+    // Mixed-content HTTPS->HTTP blocks auto-open the direct local Wi-Fi link
+    expect(mainTs).toContain('function openDirectLocalPage(');
+    expect(mainTs).toContain("openDirectLocalPage(parsedEndpoint.target.baseUrl, 'receive')");
+    expect(mainTs).toContain("openDirectLocalPage(parsedEndpoint.target.baseUrl, 'send')");
+
     expect(mainTs).toContain("{ pref: 'system', label: 'Auto' }");
     expect(mainTs).toContain("{ pref: 'light', label: 'Light' }");
     expect(mainTs).toContain("{ pref: 'dark', label: 'Dark' }");
@@ -156,3 +226,4 @@ describe('Web app UI & routing structure guarantees', () => {
     expect(indexHtml).toContain("var mode = raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system';");
   });
 });
+

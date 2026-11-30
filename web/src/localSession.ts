@@ -328,7 +328,7 @@ export function extractTokenFromInput(rawInput: string, prefix: string, queryPar
 
 export async function generateQrDataUrl(content: string): Promise<string> {
   return QRCode.toDataURL(content, {
-    errorCorrectionLevel: 'M',
+    errorCorrectionLevel: 'L',
     margin: 2,
     width: 480,
     color: {
@@ -338,11 +338,39 @@ export async function generateQrDataUrl(content: string): Promise<string> {
   });
 }
 
+export function compactSdpForDataChannel(rawSdp: string): string {
+  const keepPrefixes = [
+    'v=',
+    'o=',
+    's=',
+    't=',
+    'a=group:',
+    'a=msid-semantic:',
+    'm=',
+    'c=',
+    'a=ice-ufrag:',
+    'a=ice-pwd:',
+    'a=ice-options:',
+    'a=fingerprint:',
+    'a=setup:',
+    'a=mid:',
+    'a=sctp-port:',
+    'a=max-message-size:',
+    'a=candidate:'
+  ];
+  const lines = rawSdp
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && keepPrefixes.some((p) => line.startsWith(p)));
+  return lines.length > 0 ? `${lines.join('\r\n')}\r\n` : rawSdp;
+}
+
 export function buildWebShareUrl(opts: {
   originAndPath: string;
   offerToken?: string;
   sessionId: string;
   hostIp?: string | null;
+  code?: string;
   expiresAtMs: number;
 }): string {
   const cleanBase = opts.originAndPath.split('#')[0].split('?')[0];
@@ -353,6 +381,9 @@ export function buildWebShareUrl(opts: {
   });
   if (opts.hostIp && isBroadcastableLanIpv4(opts.hostIp)) {
     params.set('host', opts.hostIp);
+  }
+  if (opts.code && /^\d{6}$/.test(opts.code)) {
+    params.set('code', opts.code);
   }
   if (opts.offerToken) {
     params.set('o', opts.offerToken);
@@ -400,7 +431,13 @@ export class WebRtcSendSessionHost {
     const secretCode = generateSixDigitCode(opts.previousCode ?? '');
     const expiresAtMs = Date.now() + SESSION_EXPIRY_MS;
 
-    const net = await discoverLocalNetworkInfo();
+    const net: LocalNetworkDiscoveryResult = {
+      primaryIp: null,
+      allIps: [],
+      mdnsHost: null,
+      networkLabel: readNavigatorConnectionLabel(),
+      statusNote: 'Local network active; direct P2P candidates embedded inside generated QR.'
+    };
 
     let pc: RTCPeerConnection | null = null;
     let dc: RTCDataChannel | null = null;
@@ -421,19 +458,31 @@ export class WebRtcSendSessionHost {
             done = true;
             resolve();
           };
-          const timer = setTimeout(finishGather, 1300);
+          const maxTimer = setTimeout(finishGather, 800);
+          let earlyGraceTimer: ReturnType<typeof setTimeout> | null = null;
+
           pc!.onicecandidate = (ev) => {
             if (ev.candidate?.candidate) {
               const parsed = parseHostCandidatesFromSdp(ev.candidate.candidate);
               for (const ip of parsed.ips) {
                 if (!net.allIps.includes(ip)) net.allIps.push(ip);
               }
+              for (const h of parsed.mdnsHosts) {
+                if (!net.mdnsHost) net.mdnsHost = h;
+              }
               if (!net.primaryIp) {
                 net.primaryIp = pickPreferredNetworkIp(net.allIps);
               }
+              if (net.primaryIp && !earlyGraceTimer) {
+                earlyGraceTimer = setTimeout(() => {
+                  clearTimeout(maxTimer);
+                  finishGather();
+                }, 140);
+              }
             }
             if (ev.candidate === null) {
-              clearTimeout(timer);
+              clearTimeout(maxTimer);
+              if (earlyGraceTimer) clearTimeout(earlyGraceTimer);
               finishGather();
             }
           };
@@ -441,7 +490,8 @@ export class WebRtcSendSessionHost {
             .createOffer()
             .then((offer) => pc!.setLocalDescription(offer))
             .catch(() => {
-              clearTimeout(timer);
+              clearTimeout(maxTimer);
+              if (earlyGraceTimer) clearTimeout(earlyGraceTimer);
               finishGather();
             });
         });
@@ -462,7 +512,7 @@ export class WebRtcSendSessionHost {
             exp: expiresAtMs,
             ...(net.primaryIp ? { hostIp: net.primaryIp } : {}),
             senderName: opts.senderName,
-            sdp: gatheredSdp
+            sdp: compactSdpForDataChannel(gatheredSdp)
           };
           offerToken = await encodeCompactToken(OFFER_TOKEN_PREFIX, offerPayload);
           webrtcReady = true;
@@ -482,13 +532,36 @@ export class WebRtcSendSessionHost {
       expiresAtMs
     });
 
-    // Ensure QR payload fits cleanly with good error correction; if raw offer URL is large use token/URL
-    const qrContent = shareUrl.length <= 2200 ? shareUrl : offerToken || shareUrl;
-    const qrDataUrl = await generateQrDataUrl(qrContent);
+    const compactFallbackUrl = buildWebShareUrl({
+      originAndPath: opts.baseHref,
+      sessionId,
+      hostIp: net.primaryIp,
+      code: secretCode,
+      expiresAtMs
+    });
+
+    let qrDataUrl = '';
+    const candidates = [shareUrl, offerToken, compactFallbackUrl].filter(
+      (c, idx, arr) => Boolean(c) && arr.indexOf(c) === idx
+    );
+    for (const candidate of candidates) {
+      if (candidate.length > 2700 && candidate !== compactFallbackUrl) continue;
+      try {
+        qrDataUrl = await generateQrDataUrl(candidate);
+        break;
+      } catch {
+        // Try progressively smaller QR payload
+      }
+    }
+    if (!qrDataUrl) {
+      qrDataUrl = await generateQrDataUrl(compactFallbackUrl);
+    }
 
     const statusNote = net.primaryIp
       ? `Detected live LAN IP ${net.primaryIp} (${net.networkLabel})`
-      : net.statusNote;
+      : net.mdnsHost
+        ? `Browser masked raw IP via mDNS (${net.mdnsHost}); ICE candidates remain embedded in QR.`
+        : net.statusNote;
 
     const host = new WebRtcSendSessionHost(
       {

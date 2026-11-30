@@ -540,7 +540,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         _sendState.update { SendUiState(selectedFiles = it.selectedFiles) }
     }
 
-    private fun handleServerTransferProgress(
+    internal fun handleServerTransferProgress(
         phase: SessionPhase,
         done: Long,
         total: Long,
@@ -548,8 +548,14 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         msg: String
     ) {
         val eta = if (speed > 0L && total > done) (total - done) / speed else null
+        val sentFilesSnapshot = if (phase == SessionPhase.COMPLETED) {
+            _sendState.value.selectedFiles
+        } else {
+            emptyList()
+        }
         _sendState.update { st ->
             st.copy(
+                selectedFiles = if (phase == SessionPhase.COMPLETED) emptyList() else st.selectedFiles,
                 progress = st.progress.copy(
                     phase = phase,
                     bytesTransferred = done,
@@ -574,8 +580,8 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
             TransferForegroundService.stop(appContext)
             playFeedbackChime()
             val peer = _sendState.value.approvedPeerName ?: "Local Peer"
-            viewModelScope.launch {
-                _sendState.value.selectedFiles.forEach { f ->
+            viewModelScope.launch(Dispatchers.IO) {
+                sentFilesSnapshot.forEach { f ->
                     historyRepo.addRecord(
                         TransferRecord(
                             direction = TransferDirection.SENT,

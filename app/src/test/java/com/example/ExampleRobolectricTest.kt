@@ -1,7 +1,9 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -9,19 +11,26 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.DropLinkDatabase
 import com.example.data.SettingsRepository
 import com.example.model.AppSettings
 import com.example.model.LocalNetworkStatus
 import com.example.model.SessionPhase
 import com.example.model.ThemePreference
+import com.example.model.TransferDirection
 import com.example.model.TransferFileItem
 import com.example.model.TransferProgressState
+import com.example.ui.HomeScreen
 import com.example.ui.SendScreen
 import com.example.ui.theme.DropLinkTheme
 import com.example.ui.theme.LocalLiquidGlassColors
+import com.example.viewmodel.DropLinkViewModel
 import com.example.viewmodel.SendUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,7 +38,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import android.os.Looper
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -188,6 +200,79 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithText("Enter 6-Digit Code").assertDoesNotExist()
         composeRule.onNodeWithText("Receiver Local IP").assertDoesNotExist()
         composeRule.onNodeWithText("Verify Wi-Fi").assertDoesNotExist()
+    }
+
+    @Test
+    fun `home screen renders updated app screen logo`() {
+        composeRule.setContent {
+            DropLinkTheme {
+                HomeScreen(
+                    networkStatus = LocalNetworkStatus(
+                        isWifiConnected = true,
+                        localIpAddress = "192.168.1.24",
+                        networkLabel = "Wi-Fi Connected"
+                    ),
+                    discoveredDevices = emptyList(),
+                    discoveryStatus = "Scanning local Wi-Fi",
+                    activeSendPhase = SessionPhase.IDLE,
+                    activeReceivePhase = SessionPhase.IDLE,
+                    onRefreshNetwork = {},
+                    onNavigateSend = {},
+                    onNavigateReceive = {},
+                    onNavigateHistory = {},
+                    onNavigateSettings = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("app_screen_logo").assertIsDisplayed()
+        composeRule.onNodeWithText("DropLink").assertIsDisplayed()
+    }
+
+    @Test
+    fun `send completion automatically removes sent files from queue and saves transfer history`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = DropLinkDatabase.getInstance(app)
+        db.transferHistoryDao().clearAll()
+
+        val tempFile = File(app.cacheDir, "droplink_test_payload.txt").apply {
+            writeText("DropLink verified transfer payload")
+        }
+        val viewModel = DropLinkViewModel(app)
+        try {
+            viewModel.addSelectedFiles(listOf(Uri.fromFile(tempFile)))
+            val populated = withTimeout(5_000L) {
+                viewModel.sendState.first { it.selectedFiles.isNotEmpty() }
+            }
+            assertEquals(1, populated.selectedFiles.size)
+
+            val size = tempFile.length()
+            viewModel.handleServerTransferProgress(
+                phase = SessionPhase.COMPLETED,
+                done = size,
+                total = size,
+                speed = size,
+                msg = "Transfer Complete"
+            )
+
+            assertTrue(viewModel.sendState.value.selectedFiles.isEmpty())
+            assertEquals(SessionPhase.COMPLETED, viewModel.sendState.value.progress.phase)
+
+            val savedRecords = withContext(Dispatchers.IO) {
+                withTimeout(5_000L) {
+                    db.transferHistoryDao().getAllRecords().first { records ->
+                        records.any {
+                            it.direction == TransferDirection.SENT.name && it.fileSizeBytes == size
+                        }
+                    }
+                }
+            }
+            assertTrue(savedRecords.any { it.direction == TransferDirection.SENT.name && it.verified })
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            viewModel.clearSelectedFiles()
+            tempFile.delete()
+        }
     }
 }
 

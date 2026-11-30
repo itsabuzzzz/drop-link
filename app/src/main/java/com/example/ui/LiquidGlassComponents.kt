@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,7 +63,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.LocalFileHelper
 import com.example.model.LocalNetworkStatus
 import com.example.model.PendingPeerRequest
@@ -216,24 +220,22 @@ fun LiquidGlassInteractiveCard(
 @Composable
 fun DropLinkLogoMark(modifier: Modifier = Modifier, size: Dp = 42.dp) {
     val glass = LocalLiquidGlassColors.current
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
             .size(size)
-            .shadow(8.dp, RoundedCornerShape(14.dp), ambientColor = glass.accent.copy(alpha = 0.35f))
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF3898FF), glass.accent)
-                )
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
+            .shadow(8.dp, shape, ambientColor = glass.accent.copy(alpha = 0.35f))
+            .clip(shape)
+            .background(Color(0xFF0A2445))
+            .border(1.dp, Color.White.copy(alpha = 0.28f), shape)
+            .testTag("app_screen_logo"),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Rounded.SwapVert,
+        Image(
+            painter = painterResource(id = R.drawable.droplink_emblem_new_1796026010205),
             contentDescription = "DropLink logo",
-            tint = Color.White,
-            modifier = Modifier.size(size * 0.56f)
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
         )
     }
 }
