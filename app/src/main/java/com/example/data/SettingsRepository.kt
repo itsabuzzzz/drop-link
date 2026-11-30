@@ -39,8 +39,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
-        val themeStr = prefs[Keys.THEME_PREFERENCE] ?: ThemePreference.LIGHT.name
-        val theme = runCatching { ThemePreference.valueOf(themeStr) }.getOrDefault(ThemePreference.LIGHT)
+        val themeStr = prefs[Keys.THEME_PREFERENCE] ?: ThemePreference.SYSTEM.name
+        val theme = runCatching { ThemePreference.valueOf(themeStr) }.getOrDefault(ThemePreference.SYSTEM)
         AppSettings(
             deviceName = prefs[Keys.DEVICE_NAME]?.takeIf { it.isNotBlank() } ?: defaultDeviceName,
             themePreference = theme,

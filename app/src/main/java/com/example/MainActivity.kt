@@ -1,12 +1,16 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -20,6 +24,7 @@ import com.example.ui.ReceiveScreen
 import com.example.ui.SendScreen
 import com.example.ui.SettingsScreen
 import com.example.ui.theme.DropLinkTheme
+import com.example.ui.theme.resolveDarkTheme
 import com.example.viewmodel.DropLinkViewModel
 
 object DropLinkRoutes {
@@ -43,6 +48,26 @@ class MainActivity : ComponentActivity() {
             val sendState by vm.sendState.collectAsStateWithLifecycle()
             val receiveState by vm.receiveState.collectAsStateWithLifecycle()
             val historyRecords by vm.historyRecords.collectAsStateWithLifecycle()
+            val isDark = resolveDarkTheme(
+                themePreference = settings.themePreference,
+                systemInDarkTheme = isSystemInDarkTheme()
+            )
+
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
 
             DropLinkTheme(themePreference = settings.themePreference) {
                 LiquidGlassBackground {

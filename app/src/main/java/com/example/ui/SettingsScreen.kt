@@ -163,9 +163,9 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val options = listOf(
-                        ThemePreference.LIGHT to "Liquid Glass",
-                        ThemePreference.DARK to "Midnight",
-                        ThemePreference.SYSTEM to "System"
+                        ThemePreference.SYSTEM to "Auto",
+                        ThemePreference.LIGHT to "Light",
+                        ThemePreference.DARK to "Dark"
                     )
                     options.forEach { (pref, label) ->
                         val active = settings.themePreference == pref
@@ -175,7 +175,8 @@ fun SettingsScreen(
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (active) glass.accent else Color.Transparent)
-                                .clickable { onUpdateTheme(pref) },
+                                .clickable { onUpdateTheme(pref) }
+                                .testTag("theme_option_${pref.name.lowercase()}"),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(

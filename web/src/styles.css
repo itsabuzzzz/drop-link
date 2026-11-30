@@ -17,6 +17,7 @@
 /* Liquid Glass Light Palette (Default — Exact match to Android Color.kt / Theme.kt) */
 :root,
 [data-theme="light"] {
+  color-scheme: light;
   --bg-top: #f7f9fc;
   --bg-mid: #edf3fb;
   --bg-bottom: #e3eeff;
@@ -57,6 +58,7 @@
 
 /* Midnight Dark Palette (Exact match to Android DarkLiquidGlassColors) */
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-top: #090f1a;
   --bg-mid: #121c2e;
   --bg-bottom: #0d1d35;
@@ -1096,4 +1098,93 @@ summary:focus-visible {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* Generated Send Session QR, 6-Digit Code & Network IP Panel */
+.qr-frame {
+  width: 216px;
+  height: 216px;
+  margin: 4px auto 0;
+  padding: 12px;
+  border-radius: 24px;
+  background: #ffffff;
+  border: 1px solid var(--glass-border-bottom);
+  box-shadow: 0 10px 26px rgba(11, 59, 140, 0.1);
+  display: grid;
+  place-items: center;
+}
+
+.qr-frame.sm {
+  width: 184px;
+  height: 184px;
+  padding: 10px;
+  border-radius: 20px;
+}
+
+.generated-qr-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.otp-box.readonly {
+  user-select: text;
+  background: var(--glass-elevated);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.network-ip-panel {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--glass-row);
+  border: 1px solid var(--glass-border-bottom);
+}
+
+.session-status-banner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  flex-wrap: wrap;
+}
+
+.session-status-banner.col-gap-8 {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+}
+
+.session-status-banner.connected {
+  background: var(--success-soft);
+  border-color: rgba(16, 185, 129, 0.34);
+}
+
+.secondary-details summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-height: 36px;
+}
+
+.secondary-details summary::-webkit-details-marker {
+  display: none;
 }

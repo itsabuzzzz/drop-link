@@ -91,7 +91,7 @@ data class TransferProgressState(
 
 data class AppSettings(
     val deviceName: String = android.os.Build.MODEL ?: "Android Device",
-    val themePreference: ThemePreference = ThemePreference.LIGHT,
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val notificationsEnabled: Boolean = true,
     val soundFeedbackEnabled: Boolean = true,
     val hapticFeedbackEnabled: Boolean = true,

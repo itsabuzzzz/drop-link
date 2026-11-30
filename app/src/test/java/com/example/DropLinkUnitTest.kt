@@ -628,4 +628,14 @@ class DropLinkUnitTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun themeResolution_defaultsToSystemAndFollowsDeviceDarkMode() {
+        val defaultSettings = com.example.model.AppSettings()
+        assertEquals(com.example.model.ThemePreference.SYSTEM, defaultSettings.themePreference)
+        assertTrue(com.example.ui.theme.resolveDarkTheme(com.example.model.ThemePreference.SYSTEM, true))
+        assertFalse(com.example.ui.theme.resolveDarkTheme(com.example.model.ThemePreference.SYSTEM, false))
+        assertFalse(com.example.ui.theme.resolveDarkTheme(com.example.model.ThemePreference.LIGHT, true))
+        assertTrue(com.example.ui.theme.resolveDarkTheme(com.example.model.ThemePreference.DARK, false))
+    }
 }

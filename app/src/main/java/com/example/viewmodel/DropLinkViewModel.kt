@@ -377,11 +377,28 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         val files = _sendState.value.selectedFiles
         if (files.isEmpty()) return
         networkMonitor.refresh()
-        val net = networkStatus.value
+        createSendSessionForNetwork(networkStatus.value)
+    }
+
+    internal fun createSendSessionForNetwork(net: LocalNetworkStatus) {
+        val files = _sendState.value.selectedFiles
+        if (files.isEmpty()) return
         val ip = net.localIpAddress
         if (!net.isWifiConnected || ip == null || !LocalNetworkMonitor.isBroadcastableLanIpv4(ip)) {
+            expiryTimerJob?.cancel()
+            transferServer.stop()
+            nsdDiscovery.unregisterService()
+            securityManager.clearSession()
             _sendState.update {
                 it.copy(
+                    sessionId = "",
+                    secretCode = "",
+                    hostIp = "",
+                    listenPort = 0,
+                    expiresAtMs = 0L,
+                    localShareUrl = "",
+                    qrBitmap = null,
+                    remainingExpirySec = 0L,
                     progress = TransferProgressState(
                         phase = SessionPhase.FAILED,
                         errorMessage = "Not connected to Wi-Fi or local hotspot. Connect both devices to the same Wi-Fi first."

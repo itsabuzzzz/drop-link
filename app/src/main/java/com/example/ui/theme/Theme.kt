@@ -126,16 +126,24 @@ val DropLinkShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp)
 )
 
+fun resolveDarkTheme(
+    themePreference: ThemePreference,
+    systemInDarkTheme: Boolean
+): Boolean = when (themePreference) {
+    ThemePreference.SYSTEM -> systemInDarkTheme
+    ThemePreference.LIGHT -> false
+    ThemePreference.DARK -> true
+}
+
 @Composable
 fun DropLinkTheme(
-    themePreference: ThemePreference = ThemePreference.LIGHT,
+    themePreference: ThemePreference = ThemePreference.SYSTEM,
     content: @Composable () -> Unit
 ) {
-    val useDark = when (themePreference) {
-        ThemePreference.SYSTEM -> isSystemInDarkTheme()
-        ThemePreference.LIGHT -> false
-        ThemePreference.DARK -> true
-    }
+    val useDark = resolveDarkTheme(
+        themePreference = themePreference,
+        systemInDarkTheme = isSystemInDarkTheme()
+    )
 
     val colorScheme = if (useDark) DropLinkDarkScheme else DropLinkLightScheme
     val glassColors = if (useDark) DarkLiquidGlassColors else LightLiquidGlassColors

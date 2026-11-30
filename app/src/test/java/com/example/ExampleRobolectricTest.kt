@@ -9,14 +9,21 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.SettingsRepository
+import com.example.model.AppSettings
 import com.example.model.LocalNetworkStatus
 import com.example.model.SessionPhase
+import com.example.model.ThemePreference
 import com.example.model.TransferFileItem
 import com.example.model.TransferProgressState
 import com.example.ui.SendScreen
 import com.example.ui.theme.DropLinkTheme
+import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.viewmodel.SendUiState
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +43,40 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         assertEquals("DropLink", appName)
+    }
+
+    @Test
+    fun `settings repository defaults to system auto theme`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SettingsRepository(context)
+        assertEquals(ThemePreference.SYSTEM, AppSettings().themePreference)
+        assertEquals(ThemePreference.SYSTEM, repo.settingsFlow.first().themePreference)
+    }
+
+    @Test
+    @Config(qualifiers = "notnight")
+    fun `auto theme resolves light palette in day mode`() {
+        var isDark = true
+        composeRule.setContent {
+            DropLinkTheme(themePreference = ThemePreference.SYSTEM) {
+                isDark = LocalLiquidGlassColors.current.isDark
+            }
+        }
+        composeRule.waitForIdle()
+        assertFalse(isDark)
+    }
+
+    @Test
+    @Config(qualifiers = "night")
+    fun `auto theme resolves dark palette in night mode`() {
+        var isDark = false
+        composeRule.setContent {
+            DropLinkTheme(themePreference = ThemePreference.SYSTEM) {
+                isDark = LocalLiquidGlassColors.current.isDark
+            }
+        }
+        composeRule.waitForIdle()
+        assertTrue(isDark)
     }
 
     @Test
@@ -85,7 +126,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `send screen step 2 displays auto host qr and code without manual receiver fields`() {
+    fun `send screen step 2 displays auto host qr network ip and code without manual receiver fields`() {
         val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
         val sampleFile = TransferFileItem(
             id = "1",
@@ -136,11 +177,15 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("session_status_label").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Waiting for connection").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("send_qr_image").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Network IP · Wi-Fi Connected").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("192.168.1.24").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("53318").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("copy_code_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("copy_url_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("copy_details_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("refresh_session_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Scan QR Code").assertDoesNotExist()
+        composeRule.onNodeWithText("Enter 6-Digit Code").assertDoesNotExist()
         composeRule.onNodeWithText("Receiver Local IP").assertDoesNotExist()
         composeRule.onNodeWithText("Verify Wi-Fi").assertDoesNotExist()
     }

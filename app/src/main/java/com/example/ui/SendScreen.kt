@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -392,11 +393,27 @@ fun SendScreen(
 
                 uiState.progress.errorMessage?.let { err ->
                     LiquidGlassCard(tintColor = glass.errorSoft) {
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = glass.error
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = glass.error
+                            )
+                            if (uiState.selectedFiles.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { onCreateTransfer() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("retry_create_transfer_button"),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Refresh Network & Retry")
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -539,7 +556,11 @@ fun SendScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Local IP", style = MaterialTheme.typography.labelMedium, color = glass.textSecondary)
+                                    Text(
+                                        text = "Network IP · ${networkStatus.networkLabel}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = glass.textSecondary
+                                    )
                                     Text(
                                         text = uiState.hostIp.ifEmpty { networkStatus.localIpAddress.orEmpty() },
                                         style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = glass.textPrimary)
@@ -609,7 +630,7 @@ fun SendScreen(
                                     val details = buildString {
                                         appendLine("DropLink Local Wi-Fi Transfer")
                                         appendLine("Code: ${uiState.secretCode}")
-                                        appendLine("Local IP: ${uiState.hostIp}")
+                                        appendLine("Network IP: ${uiState.hostIp}")
                                         appendLine("Port: ${uiState.listenPort}")
                                         append("Link: ${uiState.localShareUrl}")
                                     }
@@ -625,6 +646,22 @@ fun SendScreen(
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Copy Connection Details")
+                            }
+
+                            if (phase == SessionPhase.WAITING_FOR_RECEIVER) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { onCreateTransfer() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("refresh_session_button"),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("New Code & Refresh Network IP")
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
