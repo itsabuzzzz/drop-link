@@ -15,13 +15,13 @@ DropLink strictly transfers files over the **same local network** (RFC 1918 IPv4
 | **Android App** | **Android App** | Yes | Android Sender runs `LocalTransferServer` bound to LAN IPv4 + NSD `_droplink._tcp.`. Android Receiver discovers via NSD, scans QR, or enters IP + 6-digit code and streams via `LocalTransferClient`. |
 | **Android App** | **Independent Web App / iPhone Safari / Desktop Browser** | Yes (local HTTP / LAN context) | Android Sender hosts `LocalTransferServer` (`mode = "send"`) on local Wi-Fi (`http://<lan-ip>:<port>`). Browser connects directly with 6-digit code + sender approval and streams files via Fetch / File System Access API / Blob fallback. |
 | **Independent Web App / Browser** | **Android App** | Yes (local HTTP / LAN context) | Android Receiver hosts `LocalTransferServer` (`mode = "receive"` via Receive Files → Show Receive Code & QR). Browser connects with 6-digit code + receiver approval and uploads 256 KB verified chunks to `/api/v1/upload/*`. |
-| **Browser** | **Browser** | Yes (WebRTC DataChannel) | Browser Sender (`WebRtcSendSessionHost`, `dlo1:`) and Browser Receiver (`WebRtcReceiveSessionHost`, `dlr1:` + **GET FILE**) exchange SDP/6-digit codes via QR, same-browser `BroadcastChannel`, or an optional ephemeral `/api/signal/*` server (metadata-only, `<= 32 KB`, zero file storage). Files transfer directly P2P over ordered binary DataChannels with SHA-256 verification. |
+| **Browser** | **Browser** | Yes (WebRTC DataChannel) | Browser Sender (`WebRtcSendSessionHost`, `dlo1:`) and Browser Receiver (`WebRtcReceiveSessionHost`, `dlr1:` + **GET FILE**) exchange SDP, trickle ICE candidates, and 6-digit codes via QR, same-browser `BroadcastChannel`, or an optional ephemeral WebSocket (`/api/signal/ws`) + HTTP (`/api/signal/*`) server (metadata-only, `<= 32 KB`, zero file storage). WebRTC uses configurable public STUN (`stun.l.google.com:19302`) and optional user/deployer TURN relays; files transfer directly P2P over ordered binary DataChannels with SHA-256 verification. |
 | **Different Wi-Fi / Cellular / Remote IP (Android HTTP)** | Any | **Rejected** | Non-LAN HTTP addresses are rejected on both Android client/server and the web UI validator. |
 
 ### Direct LAN Navigation Note for Public HTTPS Web Hosting
 When the independent web app is loaded from an `https://` origin (such as `https://itsabuzzzz.github.io/Drop-link-/`), browsers block background `fetch()` calls from `https://` to a plain `http://192.168.x.x` LAN Android host.  
 **Behavior:**
-1. Browser-to-browser transfers work directly over `https://` via WebRTC DataChannels (no mixed-content issue).
+1. Browser-to-browser transfers work directly over `https://` via WebRTC DataChannels (no mixed-content issue; same-Wi-Fi/standard NATs connect via STUN, while symmetric NATs require configuring an explicit TURN relay in Settings).
 2. When explicitly connecting from the HTTPS web app to an Android LAN IP (`192.168.x.x:53318`), the Web UI navigates directly to the Android host's `http://<lan-ip>:<port>/?v=1&code=...` (or `&mode=receive`) URL so 100% of LAN traffic runs natively on local Wi-Fi.
 
 ---

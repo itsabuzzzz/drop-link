@@ -19,7 +19,7 @@ export interface SignalingRegistration {
   role: SignalingRole;
   hostToken: string;
   expiresAtMs: number;
-  source: 'http' | 'broadcast';
+  source: 'websocket' | 'http' | 'broadcast';
 }
 
 export interface SignalingJoinedSession {
@@ -33,7 +33,7 @@ export interface SignalingJoinedSession {
   hostCandidates: string[];
   expiresAtMs: number;
   remainingSec: number;
-  source: 'http' | 'broadcast';
+  source: 'websocket' | 'http' | 'broadcast';
 }
 
 export interface SignalingPeerPoll {
@@ -56,20 +56,35 @@ export function validateSignalingBaseUrl(rawUrl: string): { ok: true; baseUrl: s
   } catch {
     return { ok: false, error: 'Invalid signaling server URL.' };
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { ok: false, error: 'Signaling server must use https:// or local http://.' };
+  const proto = parsed.protocol.toLowerCase();
+  if (proto !== 'https:' && proto !== 'http:' && proto !== 'wss:' && proto !== 'ws:') {
+    return { ok: false, error: 'Signaling server must use https://, wss://, or local http:// / ws://.' };
   }
-  if (parsed.protocol === 'http:') {
-    const host = parsed.hostname.toLowerCase();
-    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || isPrivateLanIpv4(host);
-    if (!isLocal) {
-      return {
-        ok: false,
-        error: 'Remote signaling servers must use HTTPS. Plain HTTP is allowed only on localhost or local Wi-Fi IPs.'
-      };
-    }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || isPrivateLanIpv4(host);
+  if ((proto === 'http:' || proto === 'ws:') && !isLocal) {
+    return {
+      ok: false,
+      error: 'Remote signaling servers must use HTTPS / WSS. Plain HTTP/WS is allowed only on localhost or local Wi-Fi IPs.'
+    };
   }
-  return { ok: true, baseUrl: `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}` };
+  const httpProto = proto === 'wss:' ? 'https:' : proto === 'ws:' ? 'http:' : proto;
+  let cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (cleanPath.endsWith('/api/signal/ws')) {
+    cleanPath = cleanPath.slice(0, -'/api/signal/ws'.length);
+  }
+  return { ok: true, baseUrl: `${httpProto}//${parsed.host}${cleanPath}` };
+}
+
+export function deriveWebSocketSignalingUrl(rawBaseUrl: string): string {
+  const check = validateSignalingBaseUrl(rawBaseUrl);
+  if (!check.ok) {
+    throw new Error(check.error);
+  }
+  const parsed = new URL(check.baseUrl);
+  const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${wsProto}//${parsed.host}${cleanPath}/api/signal/ws`;
 }
 
 export function readConfiguredSignalingUrl(): string {
@@ -96,6 +111,365 @@ export function readConfiguredSignalingUrl(): string {
   return '';
 }
 
+export class WebSocketSignalingClient {
+  public readonly baseUrl: string;
+  public readonly wsUrl: string;
+  private ws: WebSocket | null = null;
+  private connectPromise: Promise<void> | null = null;
+  private closedByCaller = false;
+  private reqSeq = 0;
+  private pending = new Map<
+    string,
+    {
+      resolve: (payload: Record<string, unknown>) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  private peerJoinedListeners = new Set<(peer: SignalingPeerJoin) => void>();
+  private peerSignalListeners = new Set<(peer: SignalingPeerJoin) => void>();
+  private hostReplyListeners = new Set<(reply: { sessionId: string; sdp?: string; status?: string; candidates?: string[] }) => void>();
+  private iceCandidateListeners = new Set<(ev: { sessionId: string; from: 'host' | 'peer'; candidates: string[] }) => void>();
+  private disconnectListeners = new Set<(ev: { sessionId: string; role: string; reason: string }) => void>();
+  private expiredListeners = new Set<(ev: { sessionId: string; error: string }) => void>();
+
+  constructor(rawBaseUrl: string) {
+    const valid = validateSignalingBaseUrl(rawBaseUrl);
+    if (!valid.ok) {
+      throw new Error(valid.error);
+    }
+    this.baseUrl = valid.baseUrl;
+    this.wsUrl = deriveWebSocketSignalingUrl(valid.baseUrl);
+  }
+
+  static isSupported(): boolean {
+    return typeof WebSocket !== 'undefined';
+  }
+
+  isConnected(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  async connect(timeoutMs = 3500): Promise<void> {
+    if (this.isConnected()) return;
+    if (this.connectPromise) return this.connectPromise;
+    if (!WebSocketSignalingClient.isSupported()) {
+      throw new Error('WebSocket is unavailable in this runtime.');
+    }
+
+    this.closedByCaller = false;
+    this.connectPromise = new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(this.wsUrl);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.connectPromise = null;
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
+        reject(new Error('WebSocket signaling connection timed out.'));
+      }, timeoutMs);
+
+      ws.addEventListener('open', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.ws = ws;
+        this.connectPromise = null;
+        resolve();
+      });
+
+      ws.addEventListener('error', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          this.connectPromise = null;
+          reject(new Error('WebSocket signaling handshake failed.'));
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          this.connectPromise = null;
+          reject(new Error('WebSocket signaling closed before opening.'));
+          return;
+        }
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+        for (const [id, entry] of this.pending.entries()) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error('WebSocket signaling connection closed.'));
+          this.pending.delete(id);
+        }
+      });
+
+      ws.addEventListener('message', (ev) => {
+        const raw = typeof ev.data === 'string' ? ev.data : '';
+        if (!raw) return;
+        try {
+          const msg = JSON.parse(raw) as Record<string, unknown>;
+          this.dispatchIncoming(msg);
+        } catch {
+          // Ignore malformed frame
+        }
+      });
+    });
+
+    return this.connectPromise;
+  }
+
+  private dispatchIncoming(msg: Record<string, unknown>): void {
+    const reqId = typeof msg.reqId === 'string' ? msg.reqId : '';
+    if (reqId && this.pending.has(reqId)) {
+      const entry = this.pending.get(reqId)!;
+      clearTimeout(entry.timer);
+      this.pending.delete(reqId);
+      if (msg.type === 'error') {
+        entry.reject(new Error(String(msg.error ?? 'Signaling error.')));
+      } else {
+        entry.resolve(msg);
+      }
+      return;
+    }
+
+    const type = String(msg.type ?? '');
+    if (type === 'peer-joined' && msg.peer && typeof msg.peer === 'object') {
+      const peer = msg.peer as SignalingPeerJoin;
+      for (const cb of this.peerJoinedListeners) cb(peer);
+    } else if (type === 'peer-signal' && msg.peer && typeof msg.peer === 'object') {
+      const peer = msg.peer as SignalingPeerJoin;
+      for (const cb of this.peerSignalListeners) cb(peer);
+    } else if (type === 'host-reply') {
+      const payload = {
+        sessionId: String(msg.sessionId ?? ''),
+        sdp: typeof msg.sdp === 'string' ? msg.sdp : undefined,
+        status: typeof msg.status === 'string' ? msg.status : undefined,
+        candidates: Array.isArray(msg.candidates) ? (msg.candidates as string[]) : undefined
+      };
+      for (const cb of this.hostReplyListeners) cb(payload);
+    } else if (type === 'ice-candidate') {
+      const payload = {
+        sessionId: String(msg.sessionId ?? ''),
+        from: (msg.from === 'host' ? 'host' : 'peer') as 'host' | 'peer',
+        candidates: Array.isArray(msg.candidates) ? (msg.candidates as string[]) : []
+      };
+      for (const cb of this.iceCandidateListeners) cb(payload);
+    } else if (type === 'peer-disconnected') {
+      const payload = {
+        sessionId: String(msg.sessionId ?? ''),
+        role: String(msg.role ?? ''),
+        reason: String(msg.reason ?? 'Peer disconnected.')
+      };
+      for (const cb of this.disconnectListeners) cb(payload);
+    } else if (type === 'session-expired') {
+      const payload = {
+        sessionId: String(msg.sessionId ?? ''),
+        error: String(msg.error ?? 'Transfer session expired after 10 minutes.')
+      };
+      for (const cb of this.expiredListeners) cb(payload);
+    }
+  }
+
+  private async request(payload: Record<string, unknown>, timeoutMs = 4500): Promise<Record<string, unknown>> {
+    await this.connect();
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error('WebSocket signaling is not connected.');
+    }
+    this.reqSeq += 1;
+    const reqId = `ws-${Date.now()}-${this.reqSeq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(reqId);
+        reject(new Error('Signaling request timed out.'));
+      }, timeoutMs);
+      this.pending.set(reqId, { resolve, reject, timer });
+      try {
+        this.ws!.send(JSON.stringify({ ...payload, reqId }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(reqId);
+        reject(err instanceof Error ? err : new Error('Failed to send WebSocket signaling payload.'));
+      }
+    });
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      const res = await this.request({ type: 'ping' }, 2500);
+      return res.type === 'pong';
+    } catch {
+      return false;
+    }
+  }
+
+  async createSession(opts: {
+    sessionId: string;
+    code: string;
+    role: SignalingRole;
+    hostName: string;
+    sdp?: string;
+    candidates?: string[];
+    ttlMs?: number;
+  }): Promise<SignalingRegistration> {
+    const res = await this.request({
+      type: 'create-session',
+      ...opts
+    });
+    if (!res.sessionId || !res.hostToken || !res.code) {
+      throw new Error('Invalid WebSocket session registration response.');
+    }
+    return {
+      sessionId: String(res.sessionId),
+      code: String(res.code),
+      role: res.role === 'receive' ? 'receive' : 'send',
+      hostToken: String(res.hostToken),
+      expiresAtMs: Number(res.expiresAtMs ?? Date.now() + 600_000),
+      source: 'websocket'
+    };
+  }
+
+  async joinSession(opts: {
+    code: string;
+    sessionId?: string;
+    peerName: string;
+    peerPlatform: string;
+    sdp?: string;
+    candidates?: string[];
+  }): Promise<SignalingJoinedSession> {
+    const res = await this.request({
+      type: 'join-session',
+      code: opts.code.trim(),
+      ...(opts.sessionId ? { sessionId: opts.sessionId.trim() } : {}),
+      peerName: opts.peerName,
+      peerPlatform: opts.peerPlatform,
+      ...(opts.sdp ? { sdp: opts.sdp } : {}),
+      ...(opts.candidates ? { candidates: opts.candidates } : {})
+    });
+    if (!res.sessionId || !res.peerToken || !res.peerId) {
+      throw new Error('Could not join transfer session over WebSocket.');
+    }
+    return {
+      sessionId: String(res.sessionId),
+      code: opts.code.trim(),
+      role: res.role === 'receive' ? 'receive' : 'send',
+      hostName: String(res.hostName ?? 'DropLink Peer'),
+      peerId: String(res.peerId),
+      peerToken: String(res.peerToken),
+      hostSdp: String(res.hostSdp ?? ''),
+      hostCandidates: Array.isArray(res.hostCandidates) ? (res.hostCandidates as string[]) : [],
+      expiresAtMs: Number(res.expiresAtMs ?? Date.now() + 600_000),
+      remainingSec: Number(res.remainingSec ?? 0),
+      source: 'websocket'
+    };
+  }
+
+  async sendHostReply(
+    sessionId: string,
+    token: string,
+    payload: { sdp?: string; status?: string; candidates?: string[] }
+  ): Promise<void> {
+    await this.request({
+      type: 'host-reply',
+      sessionId,
+      token,
+      ...payload
+    });
+  }
+
+  async sendPeerAnswer(
+    sessionId: string,
+    token: string,
+    payload: { sdp?: string; candidates?: string[] }
+  ): Promise<void> {
+    await this.request({
+      type: 'answer',
+      sessionId,
+      token,
+      ...payload
+    });
+  }
+
+  async sendIceCandidates(sessionId: string, token: string, candidates: string[]): Promise<void> {
+    if (candidates.length === 0 || !this.isConnected()) return;
+    await this.request({
+      type: 'ice-candidate',
+      sessionId,
+      token,
+      candidates
+    }).catch(() => undefined);
+  }
+
+  async leaveSession(sessionId: string, token?: string): Promise<void> {
+    if (!this.isConnected() || this.closedByCaller) return;
+    await this.request({
+      type: 'leave',
+      sessionId,
+      ...(token ? { token } : {})
+    }).catch(() => undefined);
+  }
+
+  onPeerJoined(cb: (peer: SignalingPeerJoin) => void): () => void {
+    this.peerJoinedListeners.add(cb);
+    return () => this.peerJoinedListeners.delete(cb);
+  }
+
+  onPeerSignal(cb: (peer: SignalingPeerJoin) => void): () => void {
+    this.peerSignalListeners.add(cb);
+    return () => this.peerSignalListeners.delete(cb);
+  }
+
+  onHostReply(cb: (reply: { sessionId: string; sdp?: string; status?: string; candidates?: string[] }) => void): () => void {
+    this.hostReplyListeners.add(cb);
+    return () => this.hostReplyListeners.delete(cb);
+  }
+
+  onIceCandidate(cb: (ev: { sessionId: string; from: 'host' | 'peer'; candidates: string[] }) => void): () => void {
+    this.iceCandidateListeners.add(cb);
+    return () => this.iceCandidateListeners.delete(cb);
+  }
+
+  onPeerDisconnected(cb: (ev: { sessionId: string; role: string; reason: string }) => void): () => void {
+    this.disconnectListeners.add(cb);
+    return () => this.disconnectListeners.delete(cb);
+  }
+
+  onSessionExpired(cb: (ev: { sessionId: string; error: string }) => void): () => void {
+    this.expiredListeners.add(cb);
+    return () => this.expiredListeners.delete(cb);
+  }
+
+  close(): void {
+    this.closedByCaller = true;
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('WebSocket signaling closed.'));
+      this.pending.delete(id);
+    }
+    this.peerJoinedListeners.clear();
+    this.peerSignalListeners.clear();
+    this.hostReplyListeners.clear();
+    this.iceCandidateListeners.clear();
+    this.disconnectListeners.clear();
+    this.expiredListeners.clear();
+    if (this.ws) {
+      try {
+        this.ws.close(1000, 'Client closed');
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+    this.connectPromise = null;
+  }
+}
+
 export class HttpSignalingClient {
   public readonly baseUrl: string;
 
@@ -110,6 +484,15 @@ export class HttpSignalingClient {
     this.baseUrl = valid.baseUrl;
   }
 
+  createWebSocketClient(): WebSocketSignalingClient | null {
+    if (!WebSocketSignalingClient.isSupported()) return null;
+    try {
+      return new WebSocketSignalingClient(this.baseUrl);
+    } catch {
+      return null;
+    }
+  }
+
   async checkHealth(): Promise<boolean> {
     try {
       const res = await this.fetchImpl(`${this.baseUrl}/api/signal/health`, {
@@ -121,6 +504,19 @@ export class HttpSignalingClient {
       return Boolean(body.ok);
     } catch {
       return false;
+    }
+  }
+
+  async checkWebSocketHealth(): Promise<boolean> {
+    const wsClient = this.createWebSocketClient();
+    if (!wsClient) return false;
+    try {
+      await wsClient.connect(2500);
+      return await wsClient.ping();
+    } catch {
+      return false;
+    } finally {
+      wsClient.close();
     }
   }
 

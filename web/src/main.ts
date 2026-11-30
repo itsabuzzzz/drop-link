@@ -61,6 +61,14 @@ import {
   readConfiguredSignalingUrl,
   validateSignalingBaseUrl
 } from './signaling';
+import {
+  clearStoredIcePreferences,
+  getIceTraversalSummary,
+  parseStunUrlsList,
+  readStoredIcePreferences,
+  saveStoredIcePreferences,
+  setRuntimeTurnCredential
+} from './rtcConfig';
 import { QrScannerSession, startQrScanner } from './qrScanner';
 import {
   AndroidReleaseInfo,
@@ -152,6 +160,10 @@ interface AppState {
   sendToRxConnecting: boolean;
   signalingUrl: string;
   signalingUrlDraft: string;
+  stunUrlsDraft: string;
+  turnUrlDraft: string;
+  turnUsernameDraft: string;
+  turnCredentialDraft: string;
   p2pActive: boolean;
   permissionHelpOpen: boolean;
   storageWarning: string;
@@ -239,6 +251,7 @@ function appendHistoryEntry(entry: Omit<HistoryEntry, 'id'>): void {
 const initialHostPort = splitStoredHostPort(localStorage.getItem(LAST_HOST_STORAGE_KEY));
 const initialPeerName = localStorage.getItem(PEER_NAME_STORAGE_KEY) || detectBrowserPlatform();
 const initialSignalingUrl = readConfiguredSignalingUrl();
+const initialIcePrefs = readStoredIcePreferences();
 
 const state: AppState = {
   screen: 'home',
@@ -283,6 +296,10 @@ const state: AppState = {
   sendToRxConnecting: false,
   signalingUrl: initialSignalingUrl,
   signalingUrlDraft: initialSignalingUrl,
+  stunUrlsDraft: initialIcePrefs.stunUrls,
+  turnUrlDraft: initialIcePrefs.turnUrl,
+  turnUsernameDraft: initialIcePrefs.turnUsername,
+  turnCredentialDraft: '',
   p2pActive: false,
   permissionHelpOpen: false,
   storageWarning: '',
@@ -1109,16 +1126,20 @@ async function prepareBatchStreamWriters(files: RemoteFileMeta[]): Promise<void>
   }
 }
 
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = fileName;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
+}
+
 function handleP2PFileSaved(saved: P2PFileSavedPayload): void {
   if (!saved.savedViaStream && saved.blob) {
-    const objectUrl = URL.createObjectURL(saved.blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = saved.name;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
+    triggerBlobDownload(saved.blob, saved.name);
   }
   state.results.push({
     file: {
@@ -2058,7 +2079,7 @@ function renderSendScreen(): HTMLElement {
               void handleCreateWebSendSession();
             }
           },
-          state.creatingSendSession ? 'Creating Session…' : 'Create Transfer'
+          state.creatingSendSession ? 'Creating Session…' : 'Send Files'
         )
       );
     }
@@ -2271,7 +2292,7 @@ function renderSendScreen(): HTMLElement {
               onClick: async () => {
                 try {
                   await navigator.clipboard.writeText(activeHost.shareUrl);
-                  showToast('Copied receiver link');
+                  showToast('Copied pairing link');
                 } catch {
                   state.infoMsg = activeHost.shareUrl;
                   render();
@@ -2279,7 +2300,7 @@ function renderSendScreen(): HTMLElement {
               }
             },
             createUiIcon('copy', 15),
-            'Copy Link'
+            'Copy Pairing Link'
           )
         ),
         el(
@@ -3214,14 +3235,7 @@ async function handleAcceptAndDownload(): Promise<void> {
       state.results.push(result);
 
       if (result.blob) {
-        const objectUrl = URL.createObjectURL(result.blob);
-        const a = document.createElement('a');
-        a.href = objectUrl;
-        a.download = file.name;
-        document.body.append(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
+        triggerBlobDownload(result.blob, file.name);
       }
     }
 
@@ -3477,11 +3491,11 @@ function renderReceiveScreen(): HTMLElement {
       el(
         'section',
         { className: 'glass-card col-gap-12' },
-        el('h2', { className: 'card-title' }, 'Saved to Browser Downloads'),
+        el('h2', { className: 'card-title' }, 'Received Files'),
         el(
           'div',
           { className: 'col-gap-8' },
-          ...state.results.map((r) => {
+          ...state.results.map((r, idx) => {
             const { kind } = getFileKindAndExtension(r.file.name, r.file.mimeType);
             return el(
               'div',
@@ -3494,9 +3508,27 @@ function renderReceiveScreen(): HTMLElement {
                 el(
                   'div',
                   { className: 'file-row-meta', style: 'color:var(--success);' },
-                  `${formatBytes(r.file.sizeBytes)} · Verified`
+                  `${formatBytes(r.file.sizeBytes)} · SHA-256 Verified`
                 )
-              )
+              ),
+              r.blob
+                ? el(
+                    'button',
+                    {
+                      id: `downloadReceivedFileBtn-${idx}`,
+                      className: 'm3-btn m3-btn-filled sm',
+                      style: 'min-height:48px;flex-shrink:0;',
+                      onClick: () => {
+                        if (r.blob) {
+                          triggerBlobDownload(r.blob, r.file.name);
+                          showToast(`Downloading ${r.file.name}`);
+                        }
+                      }
+                    },
+                    createUiIcon('receive', 16),
+                    'Download File'
+                  )
+                : el('span', { className: 'status-chip' }, 'Saved to Disk')
             );
           })
         )
@@ -3874,11 +3906,11 @@ function renderReceiveScreen(): HTMLElement {
         el(
           'div',
           undefined,
-          el('h2', { className: 'card-title' }, 'Nearby on Wi-Fi'),
+          el('h2', { className: 'card-title' }, 'Direct P2P Pairing'),
           el(
             'p',
             { className: 'label-medium' },
-            'Browsers cannot auto-scan mDNS; scan sender QR or enter IP below'
+            'Website-to-Website transfers pair directly via QR or 6-digit code — no IP required. Optional Android LAN IP below.'
           )
         ),
         el(
@@ -4609,13 +4641,20 @@ function renderSettingsScreen(): HTMLElement {
                 return;
               }
               const testClient = new HttpSignalingClient(valid.baseUrl);
-              const healthy = await testClient.checkHealth();
+              const [httpHealthy, wsHealthy] = await Promise.all([
+                testClient.checkHealth(),
+                testClient.checkWebSocketHealth()
+              ]);
               state.signalingUrl = valid.baseUrl;
               state.signalingUrlDraft = valid.baseUrl;
               localStorage.setItem(SIGNALING_URL_STORAGE_KEY, valid.baseUrl);
-              state.infoMsg = healthy
-                ? `Signaling server connected: ${valid.baseUrl}`
-                : `Saved ${valid.baseUrl} (health endpoint did not respond yet).`;
+              if (wsHealthy && httpHealthy) {
+                state.infoMsg = `Signaling connected (WebSocket + HTTP): ${valid.baseUrl}`;
+              } else if (httpHealthy) {
+                state.infoMsg = `HTTP signaling connected (${valid.baseUrl}); WebSocket upgrade unavailable, using HTTP fallback.`;
+              } else {
+                state.infoMsg = `Saved ${valid.baseUrl} (health endpoint did not respond yet).`;
+              }
               render();
             }
           },
@@ -4634,6 +4673,133 @@ function renderSettingsScreen(): HTMLElement {
             }
           },
           'Clear'
+        )
+      )
+    )
+  );
+
+  // 6b. WebRTC ICE / STUN & Optional TURN Configuration (TURN password stays strictly in memory)
+  const iceSummary = getIceTraversalSummary();
+  const stunInput = el('input', {
+    id: 'stunUrlsInput',
+    className: 'm3-input mono',
+    type: 'text',
+    placeholder: 'stun:stun.l.google.com:19302, stun:stun1.l.google.com:19302',
+    value: state.stunUrlsDraft,
+    'aria-label': 'STUN Server URLs'
+  }) as HTMLInputElement;
+  stunInput.addEventListener('input', () => {
+    state.stunUrlsDraft = stunInput.value;
+  });
+
+  const turnUrlInput = el('input', {
+    id: 'turnUrlInput',
+    className: 'm3-input mono',
+    type: 'text',
+    placeholder: 'turns:turn.example.com:5349 (optional)',
+    value: state.turnUrlDraft,
+    'aria-label': 'Optional TURN Server URL'
+  }) as HTMLInputElement;
+  turnUrlInput.addEventListener('input', () => {
+    state.turnUrlDraft = turnUrlInput.value;
+  });
+
+  const turnUserInput = el('input', {
+    id: 'turnUsernameInput',
+    className: 'm3-input mono',
+    type: 'text',
+    placeholder: 'TURN username (optional)',
+    value: state.turnUsernameDraft,
+    'aria-label': 'Optional TURN Username'
+  }) as HTMLInputElement;
+  turnUserInput.addEventListener('input', () => {
+    state.turnUsernameDraft = turnUserInput.value;
+  });
+
+  const turnCredInput = el('input', {
+    id: 'turnCredentialInput',
+    className: 'm3-input mono',
+    type: 'password',
+    placeholder: 'TURN credential (session memory only)',
+    value: state.turnCredentialDraft,
+    'aria-label': 'Optional TURN Credential'
+  }) as HTMLInputElement;
+  turnCredInput.addEventListener('input', () => {
+    state.turnCredentialDraft = turnCredInput.value;
+  });
+
+  shell.append(
+    el(
+      'section',
+      { id: 'iceSettingsCard', className: 'glass-card col-gap-8' },
+      el('h2', { className: 'card-title' }, 'WebRTC ICE / STUN & Optional TURN'),
+      el('p', { className: 'label-medium' }, iceSummary.disclosure),
+      el('div', { className: 'm3-field', style: 'margin-top:4px;' }, el('label', { className: 'm3-field-label' }, 'STUN Servers (comma-separated)'), stunInput),
+      el('div', { className: 'm3-field' }, el('label', { className: 'm3-field-label' }, 'Optional TURN Relay URL'), turnUrlInput),
+      el(
+        'div',
+        { className: 'm3-field-grid' },
+        el('div', { className: 'm3-field' }, el('label', { className: 'm3-field-label' }, 'TURN Username'), turnUserInput),
+        el('div', { className: 'm3-field' }, el('label', { className: 'm3-field-label' }, 'TURN Credential (not persisted)'), turnCredInput)
+      ),
+      el(
+        'div',
+        { className: 'btn-pair', style: 'margin-top:4px;' },
+        el(
+          'button',
+          {
+            id: 'saveIceConfigBtn',
+            className: 'm3-btn m3-btn-filled sm',
+            onClick: () => {
+              state.errorMsg = '';
+              state.infoMsg = '';
+              const rawStun = state.stunUrlsDraft.trim();
+              if (rawStun && parseStunUrlsList(rawStun).length === 0) {
+                state.errorMsg = 'Enter valid stun: URLs (for example stun:stun.l.google.com:19302).';
+                render();
+                return;
+              }
+              try {
+                const saved = saveStoredIcePreferences(
+                  {
+                    stunUrls: rawStun,
+                    turnUrl: state.turnUrlDraft,
+                    turnUsername: state.turnUsernameDraft
+                  },
+                  state.turnCredentialDraft
+                );
+                state.stunUrlsDraft = saved.stunUrls;
+                state.turnUrlDraft = saved.turnUrl;
+                state.turnUsernameDraft = saved.turnUsername;
+                state.infoMsg = saved.turnUrl
+                  ? 'Saved STUN + TURN settings (TURN credential kept in session memory only).'
+                  : 'Saved STUN server configuration.';
+                render();
+              } catch (err) {
+                state.errorMsg = err instanceof Error ? err.message : 'Invalid ICE configuration.';
+                render();
+              }
+            }
+          },
+          'Save ICE Config'
+        ),
+        el(
+          'button',
+          {
+            id: 'resetIceConfigBtn',
+            className: 'm3-btn m3-btn-outlined sm',
+            onClick: () => {
+              clearStoredIcePreferences();
+              setRuntimeTurnCredential('');
+              const reset = readStoredIcePreferences();
+              state.stunUrlsDraft = reset.stunUrls;
+              state.turnUrlDraft = reset.turnUrl;
+              state.turnUsernameDraft = reset.turnUsername;
+              state.turnCredentialDraft = '';
+              showToast('Reset STUN/TURN defaults');
+            }
+          },
+          'Reset Defaults'
         )
       )
     )

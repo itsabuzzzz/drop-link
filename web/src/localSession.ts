@@ -10,8 +10,9 @@ import {
   streamQueuedFilesOverDataChannel
 } from './p2pTransfer';
 import { PROTOCOL_VERSION, detectBrowserPlatform, isPrivateLanIpv4, sanitizeFileName } from './protocol';
+import { getRtcConfiguration } from './rtcConfig';
 import { sha256Hex } from './sha256';
-import type { BroadcastChannelSignaling, HttpSignalingClient } from './signaling';
+import type { BroadcastChannelSignaling, HttpSignalingClient, WebSocketSignalingClient } from './signaling';
 import type { QueuedFileItem } from './transferState';
 
 export const SESSION_EXPIRY_MS = 10 * 60 * 1000;
@@ -216,6 +217,7 @@ export async function discoverLocalNetworkInfo(timeoutMs = 1100): Promise<LocalN
     const timer = setTimeout(finish, timeoutMs);
 
     try {
+      // Local LAN IP probe only: external STUN/TURN is intentionally omitted during host-IP check.
       pc = new RTCPeerConnection({ iceServers: [] });
       pc.createDataChannel('droplink-probe');
       pc.onicecandidate = (evt) => {
@@ -452,9 +454,13 @@ export class WebRtcSendSessionHost {
   private cancelled = false;
   private paused = false;
   private signalingClient: HttpSignalingClient | null = null;
+  private wsSignalingClient: WebSocketSignalingClient | null = null;
   private signalingHostToken = '';
   private signalingPollTimer: ReturnType<typeof setTimeout> | null = null;
   private unregisterBroadcast: (() => void) | null = null;
+  private wsCleanups: Array<() => void> = [];
+  private pendingRemoteCandidates: string[] = [];
+  private localCandidatesSent = new Set<string>();
   private acceptedRemoteSdp = false;
   private streamingStarted = false;
 
@@ -473,8 +479,10 @@ export class WebRtcSendSessionHost {
     previousCode?: string;
     baseHref: string;
     signalingClient?: HttpSignalingClient | null;
+    wsSignalingClient?: WebSocketSignalingClient | null;
     broadcastSignaling?: BroadcastChannelSignaling | null;
     peerFactory?: () => RTCPeerConnection;
+    rtcConfig?: RTCConfiguration;
     events: SendSessionEvents;
   }): Promise<WebRtcSendSessionHost> {
     let sessionId = generateSessionId();
@@ -494,10 +502,12 @@ export class WebRtcSendSessionHost {
     let gatheredSdp = '';
     let webrtcReady = false;
     let offerToken = '';
+    const gatheredHostCandidates: string[] = [];
+    let trickleHostRef: WebRtcSendSessionHost | null = null;
 
     if (opts.peerFactory || typeof RTCPeerConnection !== 'undefined') {
       try {
-        pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection({ iceServers: [] });
+        pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection(opts.rtcConfig ?? getRtcConfiguration());
         dc = pc.createDataChannel(DATA_CHANNEL_LABEL, { ordered: true });
         dc.binaryType = 'arraybuffer';
 
@@ -508,12 +518,19 @@ export class WebRtcSendSessionHost {
             done = true;
             resolve();
           };
-          const maxTimer = setTimeout(finishGather, 800);
+          const maxTimer = setTimeout(finishGather, 900);
           let earlyGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
           pc!.onicecandidate = (ev) => {
             if (ev.candidate?.candidate) {
-              const parsed = parseHostCandidatesFromSdp(ev.candidate.candidate);
+              const candLine = ev.candidate.candidate.trim();
+              if (candLine && !gatheredHostCandidates.includes(candLine)) {
+                gatheredHostCandidates.push(candLine);
+              }
+              if (trickleHostRef) {
+                trickleHostRef.forwardLocalIceCandidate(candLine);
+              }
+              const parsed = parseHostCandidatesFromSdp(candLine);
               for (const ip of parsed.ips) {
                 if (!net.allIps.includes(ip)) net.allIps.push(ip);
               }
@@ -523,11 +540,11 @@ export class WebRtcSendSessionHost {
               if (!net.primaryIp) {
                 net.primaryIp = pickPreferredNetworkIp(net.allIps);
               }
-              if (net.primaryIp && !earlyGraceTimer) {
+              if (net.primaryIp && !earlyGraceTimer && done === false) {
                 earlyGraceTimer = setTimeout(() => {
                   clearTimeout(maxTimer);
                   finishGather();
-                }, 140);
+                }, 160);
               }
             }
             if (ev.candidate === null) {
@@ -576,24 +593,55 @@ export class WebRtcSendSessionHost {
     }
 
     let signalingHostToken = '';
+    let activeWsClient: WebSocketSignalingClient | null = opts.wsSignalingClient ?? null;
+    let ownsWsClient = false;
     let signalingStatus = 'QR & Same-Browser Pairing Active';
 
-    if (opts.signalingClient && gatheredSdp) {
-      try {
-        const reg = await opts.signalingClient.createSession({
-          sessionId,
-          code: secretCode,
-          role: 'send',
-          hostName: opts.senderName,
-          sdp: compactSdpForDataChannel(gatheredSdp)
-        });
-        sessionId = reg.sessionId;
-        secretCode = reg.code;
-        expiresAtMs = reg.expiresAtMs;
-        signalingHostToken = reg.hostToken;
-        signalingStatus = 'Signaling Connected · 1-Scan or 6-Digit Code Ready';
-      } catch {
-        signalingStatus = 'Direct QR & Same-Browser Pairing Active';
+    if (gatheredSdp && (activeWsClient || opts.signalingClient)) {
+      const compacted = compactSdpForDataChannel(gatheredSdp);
+      if (!activeWsClient && opts.signalingClient) {
+        activeWsClient = opts.signalingClient.createWebSocketClient();
+        ownsWsClient = Boolean(activeWsClient);
+      }
+      if (activeWsClient) {
+        try {
+          await activeWsClient.connect(2200);
+          const reg = await activeWsClient.createSession({
+            sessionId,
+            code: secretCode,
+            role: 'send',
+            hostName: opts.senderName,
+            sdp: compacted,
+            candidates: gatheredHostCandidates
+          });
+          sessionId = reg.sessionId;
+          secretCode = reg.code;
+          expiresAtMs = reg.expiresAtMs;
+          signalingHostToken = reg.hostToken;
+          signalingStatus = 'WebSocket Signaling Ready · 1-Scan or 6-Digit Code';
+        } catch {
+          if (ownsWsClient) activeWsClient.close();
+          activeWsClient = null;
+        }
+      }
+      if (!signalingHostToken && opts.signalingClient) {
+        try {
+          const reg = await opts.signalingClient.createSession({
+            sessionId,
+            code: secretCode,
+            role: 'send',
+            hostName: opts.senderName,
+            sdp: compacted,
+            candidates: gatheredHostCandidates
+          });
+          sessionId = reg.sessionId;
+          secretCode = reg.code;
+          expiresAtMs = reg.expiresAtMs;
+          signalingHostToken = reg.hostToken;
+          signalingStatus = 'HTTP Signaling Connected · 1-Scan or 6-Digit Code Ready';
+        } catch {
+          signalingStatus = 'Direct QR & Same-Browser Pairing Active';
+        }
       }
     }
 
@@ -663,7 +711,10 @@ export class WebRtcSendSessionHost {
     host.pc = pc;
     host.dc = dc;
     host.signalingClient = opts.signalingClient ?? null;
+    host.wsSignalingClient = activeWsClient;
     host.signalingHostToken = signalingHostToken;
+    for (const c of gatheredHostCandidates) host.localCandidatesSent.add(c);
+    trickleHostRef = host;
     host.wireDataChannel();
 
     if (opts.broadcastSignaling && gatheredSdp) {
@@ -679,18 +730,92 @@ export class WebRtcSendSessionHost {
           host.state.peerName = peer.peerName;
           host.state.peerPlatform = peer.peerPlatform;
           if (peer.sdp && !host.acceptedRemoteSdp) {
-            await host.applyRemoteAnswerSdp(peer.sdp, peer.peerName, peer.peerPlatform);
+            await host.applyRemoteAnswerSdp(peer.sdp, peer.peerName, peer.peerPlatform, peer.candidates);
           }
           return { status: 'paired' };
         }
       });
     }
 
-    if (host.signalingClient && host.signalingHostToken) {
+    if (host.wsSignalingClient && host.signalingHostToken) {
+      host.attachWebSocketListeners();
+    } else if (host.signalingClient && host.signalingHostToken) {
       host.startSignalingPoll();
     }
 
     return host;
+  }
+
+  private forwardLocalIceCandidate(candidateLine: string): void {
+    const clean = candidateLine.trim();
+    if (!clean || this.localCandidatesSent.has(clean) || !this.signalingHostToken || this.cancelled) return;
+    this.localCandidatesSent.add(clean);
+    if (this.wsSignalingClient?.isConnected()) {
+      void this.wsSignalingClient.sendIceCandidates(this.state.sessionId, this.signalingHostToken, [clean]);
+    } else if (this.signalingClient) {
+      void this.signalingClient.submitCandidates(this.state.sessionId, this.signalingHostToken, { candidates: [clean] }).catch(() => undefined);
+    }
+  }
+
+  private async addRemoteIceCandidates(candidates?: string[]): Promise<void> {
+    if (!candidates || candidates.length === 0) return;
+    for (const raw of candidates) {
+      const clean = String(raw || '').trim();
+      if (!clean) continue;
+      if (!this.pc || !this.acceptedRemoteSdp) {
+        if (!this.pendingRemoteCandidates.includes(clean)) {
+          this.pendingRemoteCandidates.push(clean);
+        }
+        continue;
+      }
+      if (typeof (this.pc as unknown as { addIceCandidate?: unknown }).addIceCandidate === 'function') {
+        try {
+          await this.pc.addIceCandidate({ candidate: clean, sdpMid: '0', sdpMLineIndex: 0 });
+        } catch {
+          // Ignore incompatible candidate
+        }
+      }
+    }
+  }
+
+  private attachWebSocketListeners(): void {
+    const ws = this.wsSignalingClient;
+    if (!ws) return;
+
+    const handlePeerPayload = (peer: { peerName: string; peerPlatform: string; sdp?: string; candidates?: string[] }) => {
+      if (this.cancelled) return;
+      this.state.peerName = peer.peerName;
+      this.state.peerPlatform = peer.peerPlatform;
+      if (peer.sdp && !this.acceptedRemoteSdp) {
+        void this.applyRemoteAnswerSdp(peer.sdp, peer.peerName, peer.peerPlatform, peer.candidates);
+      } else {
+        if (peer.candidates?.length) {
+          void this.addRemoteIceCandidates(peer.candidates);
+        }
+        this.events.onUpdate();
+      }
+    };
+
+    this.wsCleanups.push(
+      ws.onPeerJoined(handlePeerPayload),
+      ws.onPeerSignal(handlePeerPayload),
+      ws.onIceCandidate((ev) => {
+        if (ev.sessionId === this.state.sessionId && ev.from === 'peer') {
+          void this.addRemoteIceCandidates(ev.candidates);
+        }
+      }),
+      ws.onPeerDisconnected((ev) => {
+        if (ev.sessionId === this.state.sessionId && !this.cancelled && !this.state.connectedChannelOpen) {
+          this.events.onError(ev.reason || 'Receiver disconnected before transfer completed.');
+        }
+      }),
+      ws.onSessionExpired((ev) => {
+        if (ev.sessionId === this.state.sessionId && !this.cancelled) {
+          this.events.onError(ev.error || 'Transfer session expired after 10 minutes.');
+          this.close();
+        }
+      })
+    );
   }
 
   private startSignalingPoll(): void {
@@ -709,9 +834,13 @@ export class WebRtcSendSessionHost {
             await this.applyRemoteAnswerSdp(
               poll.peer.sdp,
               poll.peer.peerName,
-              poll.peer.peerPlatform
+              poll.peer.peerPlatform,
+              poll.peer.candidates
             );
             return;
+          }
+          if (poll.peer.candidates?.length) {
+            await this.addRemoteIceCandidates(poll.peer.candidates);
           }
           this.events.onUpdate();
         }
@@ -725,12 +854,20 @@ export class WebRtcSendSessionHost {
     this.signalingPollTimer = setTimeout(tick, 650);
   }
 
-  private async applyRemoteAnswerSdp(sdp: string, peerName: string, peerPlatform: string): Promise<void> {
+  private async applyRemoteAnswerSdp(
+    sdp: string,
+    peerName: string,
+    peerPlatform: string,
+    candidates?: string[]
+  ): Promise<void> {
     if (!this.pc || this.acceptedRemoteSdp) return;
     this.acceptedRemoteSdp = true;
     this.state.peerName = String(peerName || 'Browser Receiver').slice(0, 48);
     this.state.peerPlatform = String(peerPlatform || 'Web Browser').slice(0, 32);
     await this.pc.setRemoteDescription({ type: 'answer', sdp });
+    const queued = [...this.pendingRemoteCandidates, ...(candidates ?? [])];
+    this.pendingRemoteCandidates = [];
+    await this.addRemoteIceCandidates(queued);
     this.state.peerPendingApproval = true;
     this.events.onUpdate();
   }
@@ -871,9 +1008,18 @@ export class WebRtcSendSessionHost {
       clearTimeout(this.signalingPollTimer);
       this.signalingPollTimer = null;
     }
+    for (const unsub of this.wsCleanups) unsub();
+    this.wsCleanups = [];
     this.unregisterBroadcast?.();
     this.unregisterBroadcast = null;
-    if (this.signalingClient && this.signalingHostToken) {
+    if (this.wsSignalingClient) {
+      if (this.signalingHostToken) {
+        void this.wsSignalingClient.leaveSession(this.state.sessionId, this.signalingHostToken);
+      }
+      this.wsSignalingClient.close();
+      this.wsSignalingClient = null;
+      this.signalingHostToken = '';
+    } else if (this.signalingClient && this.signalingHostToken) {
       void this.signalingClient.deleteSession(this.state.sessionId, this.signalingHostToken);
       this.signalingHostToken = '';
     }
@@ -904,6 +1050,10 @@ export class WebRtcReceivePeer {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
   private sink: WebRtcFileSink;
+  private wsSignalingClient: WebSocketSignalingClient | null = null;
+  private wsCleanups: Array<() => void> = [];
+  private peerToken = '';
+  private transferCompleted = false;
   public answerToken = '';
   public answerQrDataUrl = '';
   public senderName = 'Web Peer';
@@ -918,7 +1068,10 @@ export class WebRtcReceivePeer {
       {
         onProgress: events.onProgress,
         onFileSaved: events.onFileSaved,
-        onCompleted: events.onCompleted,
+        onCompleted: () => {
+          this.transferCompleted = true;
+          events.onCompleted();
+        },
         onError: (msg) => {
           events.onError(msg);
           this.close();
@@ -936,43 +1089,73 @@ export class WebRtcReceivePeer {
     sixDigitCode: string;
     peerName: string;
     signalingClient?: HttpSignalingClient | null;
+    wsSignalingClient?: WebSocketSignalingClient | null;
     broadcastSignaling?: BroadcastChannelSignaling | null;
     peerFactory?: () => RTCPeerConnection;
-  }): Promise<{ sessionId: string; senderName: string; via: 'http' | 'broadcast' }> {
+    rtcConfig?: RTCConfiguration;
+  }): Promise<{ sessionId: string; senderName: string; via: 'websocket' | 'http' | 'broadcast' }> {
     const cleanCode = opts.sixDigitCode.trim();
     if (!/^\d{6}$/.test(cleanCode)) {
       throw new Error('Enter the 6-digit code displayed on the sender device.');
     }
 
     let joined = null;
-    if (opts.signalingClient) {
+    let activeWs = opts.wsSignalingClient ?? null;
+    let ownsWs = false;
+
+    if (!activeWs && opts.signalingClient) {
+      activeWs = opts.signalingClient.createWebSocketClient();
+      ownsWs = Boolean(activeWs);
+    }
+
+    if (activeWs) {
+      try {
+        await activeWs.connect(2200);
+        joined = await activeWs.joinSession({
+          code: cleanCode,
+          peerName: opts.peerName,
+          peerPlatform: detectBrowserPlatform()
+        });
+      } catch (err) {
+        if (ownsWs) activeWs.close();
+        activeWs = null;
+        if (!opts.signalingClient) {
+          throw err;
+        }
+      }
+    }
+
+    if (!joined && opts.signalingClient) {
       joined = await opts.signalingClient.joinSession({
         code: cleanCode,
         peerName: opts.peerName,
         peerPlatform: detectBrowserPlatform()
       });
-    } else if (opts.broadcastSignaling?.isAvailable()) {
+    } else if (!joined && opts.broadcastSignaling?.isAvailable()) {
       joined = await opts.broadcastSignaling.joinByCode({
         code: cleanCode,
         peerName: opts.peerName,
         peerPlatform: detectBrowserPlatform()
       });
-    } else {
+    } else if (!joined) {
       throw new Error('No signaling channel available. Scan the sender QR code or configure a signaling server.');
     }
 
     if (Date.now() > joined.expiresAtMs) {
+      if (ownsWs) activeWs?.close();
       throw new Error('This transfer session expired after 10 minutes.');
     }
 
     this.sessionId = joined.sessionId;
+    this.peerToken = joined.peerToken;
+    this.wsSignalingClient = activeWs;
     this.senderName = sanitizeFileName(joined.hostName || 'Web Peer');
 
     if (!opts.peerFactory && typeof RTCPeerConnection === 'undefined') {
       throw new Error('Direct WebRTC pairing requires a modern browser.');
     }
 
-    const pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection({ iceServers: [] });
+    const pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection(opts.rtcConfig ?? getRtcConfiguration());
     this.pc = pc;
     pc.ondatachannel = (evt) => {
       this.dc = evt.channel;
@@ -980,7 +1163,43 @@ export class WebRtcReceivePeer {
       this.wireChannel(cleanCode, opts.peerName);
     };
 
+    const collectedCandidates: string[] = [];
+    const sentCandidates = new Set<string>();
+
     await pc.setRemoteDescription({ type: 'offer', sdp: joined.hostSdp });
+    if (joined.hostCandidates.length > 0 && typeof (pc as unknown as { addIceCandidate?: unknown }).addIceCandidate === 'function') {
+      for (const cand of joined.hostCandidates) {
+        try {
+          await pc.addIceCandidate({ candidate: cand, sdpMid: '0', sdpMLineIndex: 0 });
+        } catch {
+          // Ignore incompatible candidate
+        }
+      }
+    }
+
+    if (activeWs) {
+      this.wsCleanups.push(
+        activeWs.onIceCandidate((ev) => {
+          if (ev.sessionId === joined.sessionId && ev.from === 'host' && typeof (pc as unknown as { addIceCandidate?: unknown }).addIceCandidate === 'function') {
+            for (const cand of ev.candidates) {
+              void pc.addIceCandidate({ candidate: cand, sdpMid: '0', sdpMLineIndex: 0 }).catch(() => undefined);
+            }
+          }
+        }),
+        activeWs.onPeerDisconnected((ev) => {
+          if (ev.sessionId === joined.sessionId && (!this.dc || this.dc.readyState !== 'open')) {
+            this.events.onError(ev.reason || 'Sender disconnected.');
+          }
+        }),
+        activeWs.onSessionExpired((ev) => {
+          if (ev.sessionId === joined.sessionId) {
+            this.events.onError(ev.error || 'Transfer session expired after 10 minutes.');
+            this.close();
+          }
+        })
+      );
+    }
+
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
 
@@ -993,6 +1212,16 @@ export class WebRtcReceivePeer {
       };
       const timer = setTimeout(finish, 900);
       pc.onicecandidate = (ev) => {
+        if (ev.candidate?.candidate) {
+          const line = ev.candidate.candidate.trim();
+          if (line && !collectedCandidates.includes(line)) {
+            collectedCandidates.push(line);
+          }
+          if (done && activeWs?.isConnected() && !sentCandidates.has(line)) {
+            sentCandidates.add(line);
+            void activeWs.sendIceCandidates(joined.sessionId, joined.peerToken, [line]);
+          }
+        }
         if (ev.candidate === null) {
           clearTimeout(timer);
           finish();
@@ -1001,9 +1230,20 @@ export class WebRtcReceivePeer {
     });
 
     const answerSdp = compactSdpForDataChannel(pc.localDescription?.sdp ?? answer.sdp ?? '');
-    if (joined.source === 'http' && opts.signalingClient) {
+    if (joined.source === 'websocket' && activeWs) {
+      for (const c of collectedCandidates) sentCandidates.add(c);
+      try {
+        await activeWs.sendPeerAnswer(joined.sessionId, joined.peerToken, {
+          sdp: answerSdp,
+          candidates: collectedCandidates
+        });
+      } catch (err) {
+        if (!this.transferCompleted) throw err;
+      }
+    } else if (joined.source === 'http' && opts.signalingClient) {
       await opts.signalingClient.submitCandidates(joined.sessionId, joined.peerToken, {
-        sdp: answerSdp
+        sdp: answerSdp,
+        candidates: collectedCandidates
       });
     } else if (joined.source === 'broadcast' && opts.broadcastSignaling) {
       opts.broadcastSignaling.submitPeerSdp(joined.sessionId, answerSdp, joined.peerId);
@@ -1021,6 +1261,7 @@ export class WebRtcReceivePeer {
     sixDigitCode: string;
     peerName: string;
     peerFactory?: () => RTCPeerConnection;
+    rtcConfig?: RTCConfiguration;
   }): Promise<{ answerToken: string; answerQrDataUrl: string; hostIp: string | null; senderName: string }> {
     const cleanCode = opts.sixDigitCode.trim();
     if (!/^\d{6}$/.test(cleanCode)) {
@@ -1042,7 +1283,7 @@ export class WebRtcReceivePeer {
     this.senderName = sanitizeFileName(offer.senderName || 'Web Peer');
     this.senderHostIp = offer.hostIp ?? null;
 
-    const pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection({ iceServers: [] });
+    const pc = opts.peerFactory ? opts.peerFactory() : new RTCPeerConnection(opts.rtcConfig ?? getRtcConfiguration());
     this.pc = pc;
     pc.ondatachannel = (evt) => {
       this.dc = evt.channel;
@@ -1181,6 +1422,15 @@ export class WebRtcReceivePeer {
 
   close(): void {
     void this.sink.abortCurrentWriters();
+    for (const unsub of this.wsCleanups) unsub();
+    this.wsCleanups = [];
+    if (this.wsSignalingClient) {
+      if (this.sessionId && this.peerToken) {
+        void this.wsSignalingClient.leaveSession(this.sessionId, this.peerToken);
+      }
+      this.wsSignalingClient.close();
+      this.wsSignalingClient = null;
+    }
     try {
       this.dc?.close();
     } catch {

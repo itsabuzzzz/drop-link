@@ -1,0 +1,14 @@
+{
+  "name": "droplink-signaling",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DropLink ephemeral WebSocket + HTTP WebRTC signaling server (metadata only, zero file storage).",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

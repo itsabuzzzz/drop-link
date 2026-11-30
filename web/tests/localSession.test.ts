@@ -18,6 +18,19 @@ import {
   pickPreferredNetworkIp
 } from '../src/localSession';
 import { readSavedTheme, resolveTheme } from '../src/theme';
+import {
+  DEFAULT_PUBLIC_STUN_URLS,
+  ICE_CONFIG_STORAGE_KEY,
+  buildIceServers,
+  clearStoredIcePreferences,
+  getIceTraversalSummary,
+  getRuntimeTurnCredential,
+  isValidStunUrl,
+  isValidTurnUrl,
+  readStoredIcePreferences,
+  saveStoredIcePreferences,
+  setRuntimeTurnCredential
+} from '../src/rtcConfig';
 
 describe('Auto light/dark theme defaults', () => {
   it('defaults saved theme to system (Auto) when no preference is stored', () => {
@@ -199,6 +212,10 @@ describe('Web app UI & routing structure guarantees', () => {
     expect(recvBtnIdx).toBeGreaterThan(sendBtnIdx);
 
     expect(mainTs).toContain("id: 'createTransferBtn'");
+    expect(mainTs).toContain("'Send Files'");
+    expect(mainTs).toContain("'Copy Pairing Link'");
+    expect(mainTs).not.toContain('Copy Local Link');
+    expect(mainTs).not.toContain('FROM WEB APP');
     expect(mainTs).toContain('handleCreateWebSendSession');
     expect(mainTs).toContain("el('h2', { className: 'card-title' }, 'Transfer Session Ready')");
     expect(mainTs).toContain("id: 'generatedQrImg'");
@@ -214,17 +231,23 @@ describe('Web app UI & routing structure guarantees', () => {
     const clearedOccurrences = mainTs.split('state.selectedFiles = [];').length - 1;
     expect(clearedOccurrences).toBeGreaterThanOrEqual(5);
 
-    // Receive session auto-generation & single clean GET FILE button
+    // Receive session auto-generation, GET FILE button, and explicit Download File button
     expect(mainTs).toContain('WebRtcReceiveSessionHost');
     expect(mainTs).toContain("'Receive Session Ready'");
     expect(mainTs).toContain("id: 'getFileBtn'");
     expect(mainTs).toContain("'GET FILE'");
+    expect(mainTs).toContain("id: `downloadReceivedFileBtn-${idx}`");
+    expect(mainTs).toContain("'Download File'");
 
     // Orange Mixed-Content warning boxes and Open Sender/Receiver Local Page cards are completely removed
     expect(mainTs).not.toContain('HTTPS Mixed-Content Browser Rule');
     expect(mainTs).not.toContain('Open Sender Local Page');
     expect(mainTs).not.toContain('Open Receiver Local Page');
     expect(mainTs).not.toContain('renderMixedContentCard');
+
+    // Settings exposes ICE STUN / optional TURN configuration without localStorage credential persistence
+    expect(mainTs).toContain("id: 'iceSettingsCard'");
+    expect(mainTs).toContain("'WebRTC ICE / STUN & Optional TURN'");
 
     // Direct top-level local Wi-Fi URL helper remains intact for HTTPS -> Android LAN interoperability
     expect(mainTs).toContain('function openDirectLocalPage(');
@@ -236,6 +259,62 @@ describe('Web app UI & routing structure guarantees', () => {
     expect(mainTs).toContain("{ pref: 'dark', label: 'Dark' }");
 
     expect(indexHtml).toContain("var mode = raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system';");
+  });
+});
+
+describe('Configurable STUN / TURN ICE configuration & credential boundaries', () => {
+  it('validates STUN/TURN URLs, builds default STUN config, and keeps TURN credentials out of localStorage', () => {
+    expect(isValidStunUrl('stun:stun.l.google.com:19302')).toBe(true);
+    expect(isValidStunUrl('https://stun.example.com')).toBe(false);
+    expect(isValidTurnUrl('turns:turn.example.com:5349?transport=tcp')).toBe(true);
+    expect(isValidTurnUrl('turn:192.168.1.50:3478')).toBe(true);
+    expect(isValidTurnUrl('http://turn.example.com')).toBe(false);
+
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      }
+    };
+
+    try {
+      clearStoredIcePreferences();
+      expect(readStoredIcePreferences().stunUrls).toContain(DEFAULT_PUBLIC_STUN_URLS[0]);
+      expect(getIceTraversalSummary().disclosure).toMatch(/symmetric NATs/i);
+
+      const saved = saveStoredIcePreferences(
+        {
+          stunUrls: 'stun:stun.l.google.com:19302',
+          turnUrl: 'turns:relay.example.com:5349',
+          turnUsername: 'alice'
+        },
+        'ephemeral-secret-pass'
+      );
+
+      expect(saved.turnUrl).toBe('turns:relay.example.com:5349');
+      const rawPersisted = store.get(ICE_CONFIG_STORAGE_KEY) ?? '';
+      expect(rawPersisted).toContain('turns:relay.example.com:5349');
+      expect(rawPersisted).toContain('alice');
+      expect(rawPersisted).not.toContain('ephemeral-secret-pass');
+      expect(getRuntimeTurnCredential()).toBe('ephemeral-secret-pass');
+
+      const servers = buildIceServers();
+      expect(servers).toEqual([
+        { urls: ['stun:stun.l.google.com:19302'] },
+        { urls: 'turns:relay.example.com:5349', username: 'alice', credential: 'ephemeral-secret-pass' }
+      ]);
+      expect(getIceTraversalSummary().turnConfigured).toBe(true);
+
+      setRuntimeTurnCredential('');
+      clearStoredIcePreferences();
+    } finally {
+      (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+    }
   });
 });
 
